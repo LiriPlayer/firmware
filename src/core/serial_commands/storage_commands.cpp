@@ -153,10 +153,17 @@ uint32_t writeCallback(cmd *c) {
     if (!getFsStorage(fs)) return false;
 
     char *txt = _readFileFromSerial(fileSize + 2);
-    if (strlen(txt) == 0) return false;
+    if (txt == NULL) return false; // eigen: allocation can fail
+    if (strlen(txt) == 0) {
+        free(txt);
+        return false;
+    }
 
     File f = fs->open(filepath, FILE_WRITE, true);
-    if (!f) return false;
+    if (!f) {
+        free(txt);
+        return false;
+    }
 
     f.write((const uint8_t *)txt, strlen(txt));
     f.close();

@@ -61,6 +61,86 @@ void getBrightness() {
 **  Function: gsetRotation
 **  get/set rotation value
 **********************************************************************/
+#if __has_include(<ultra_ui.h>)
+static void ultraRotate(int r) {
+    inputLock();
+    {
+        GuitionCanvasGuard frame;
+        tft.setRotation(r);
+        tftWidth = tft.width();
+        tftHeight = tft.height() - TOUCH_FOOTER_HEIGHT;
+        tft.fillScreen(TFT_BLACK);
+    }
+    touchPoint.Clear();
+    SelPress = EscPress = AnyKeyPress = NextPress = PrevPress = false;
+    NextPagePress = PrevPagePress = false;
+    inputUnlock();
+    Serial.printf("[Rotation] %d %dx%d\n", r, tft.width(), tft.height());
+}
+
+static bool ultraConfirmRotation() {
+    extern void ultraText(const String &,int,int,int,uint16_t,uint16_t);
+    const int cx = tft.width()/2, cy = tft.height()/2;
+    const bool zones = touchZoneOutsideFooterEnabled;
+    touchZoneOutsideFooterEnabled = false;
+    {
+        GuitionCanvasGuard frame;
+        ultraText("So behalten?", cx, cy-78, 300, TFT_WHITE, TFT_BLACK);
+        tft.fillRoundRect(cx-115, cy-32, 230, 64, 26, 0x7739);
+        ultraText("Bestätigen", cx, cy, 210, TFT_BLACK, 0x7739);
+    }
+    const uint32_t start = millis();
+    int last = 0;
+    bool accept = false;
+    while (millis()-start < 10000u) {
+        const int elapsed = int(millis()-start);
+        const int left = 10 - elapsed/1000;
+        if (left != last) {
+            GuitionCanvasGuard frame;
+            tft.fillRect(cx-150, cy+56, 300, 40, TFT_BLACK);
+            ultraText("Zurück in " + String(left) + " s", cx, cy+76, 300, 0xfcaa, TFT_BLACK);
+            last = left;
+        }
+        inputLock();
+        const bool back = EscPress;
+        const bool tap = touchPoint.pressed;
+        const bool inside = tap && abs(int(touchPoint.x)-cx) < 115 && abs(int(touchPoint.y)-cy) < 32;
+        const bool ok = tap ? inside : SelPress;
+        touchPoint.Clear();
+        EscPress = SelPress = AnyKeyPress = false;
+        inputUnlock();
+        if (back) break;
+        if (elapsed > 300 && elapsed < 10000 && ok) { accept = true; break; }
+        delay(12);
+    }
+    touchZoneOutsideFooterEnabled = zones;
+    previousMillis = millis();
+    return accept;
+}
+
+int gsetRotation(bool set) {
+    const int old = bruceConfigPins.rotation;
+    if (!set) return old;
+    int result = old;
+    std::vector<Option> choices = {
+        {"Standard",   [&]() { result = 3; }, old == 3},
+        {"180 Grad",   [&]() { result = 1; }, old == 1},
+        {"90 rechts",  [&]() { result = 0; }, old == 0},
+        {"90 links",   [&]() { result = 2; }, old == 2},
+        {"Zurück",     []() {}}
+    };
+    loopOptions(choices, MENU_TYPE_SUBMENU, "Ausrichtung");
+    if (result == old) return old;
+    ultraRotate(result);
+    if (!ultraConfirmRotation()) {
+        ultraRotate(old);
+        return old;
+    }
+    bruceConfigPins.setRotation(result);
+    return result;
+}
+
+#else
 int gsetRotation(bool set) {
     int getRot = bruceConfigPins.rotation;
     int result = ROTATION;
@@ -108,6 +188,7 @@ int gsetRotation(bool set) {
     }
     return result;
 }
+#endif
 
 /*********************************************************************
 **  Function: setBrightnessMenu
@@ -133,6 +214,12 @@ void setBrightnessMenu() {
     // serial CLI already clamps the same way.
     if (val < 1) val = 1;
 
+#if __has_include(<ultra_ui.h>)
+    extern void ultraText(const String &,int,int,int,uint16_t,uint16_t);
+    const int boxX=34,contentWidth=tftWidth-68;
+    const int trackX=boxX+26,trackW=contentWidth-52,trackY=tftHeight/2-8,sliderH=16;
+    drawMainBorderWithTitle("Helligkeit");
+#else
     const int lineHeight = FM * LH;
     const int hintHeight = FP * LH;
     const int sliderH = 12;
@@ -151,10 +238,23 @@ void setBrightnessMenu() {
     int trackW = contentWidth - 2 * paddingSide;
     int trackY = boxY + paddingTop + lineHeight + spacing;
 
+#endif
     bool redraw = true;
     bool first_draw = true;
     while (1) {
         if (redraw) {
+#if __has_include(<ultra_ui.h>)
+            {
+                GuitionCanvasGuard frame;
+                tft.fillRoundRect(boxX,trackY-82,contentWidth,180,24,0x10e5);
+                ultraText(String(val)+" %",tftWidth/2,trackY-40,contentWidth-40,TFT_WHITE,0x10e5);
+                int end=trackX+(val*trackW)/100;
+                tft.fillRoundRect(trackX,trackY,trackW,sliderH,8,0x39e9);
+                if(end-trackX>16) tft.fillRoundRect(trackX,trackY,end-trackX,sliderH,8,0x7739);
+                tft.fillCircle(end,trackY+8,16,0xfcaa);
+                ultraText("OK zum Speichern",tftWidth/2,trackY+56,contentWidth-32,0x7739,0x10e5);
+            }
+#else
             if (first_draw) {
                 tft.fillRoundRect(boxX, boxY, contentWidth, contentHeight, 5, bruceConfig.bgColor);
                 tft.drawRoundRect(boxX, boxY, contentWidth, contentHeight, 5, bruceConfig.priColor);
@@ -187,6 +287,7 @@ void setBrightnessMenu() {
             tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
             tft.drawCentreString("Sel to apply", boxX + contentWidth / 2, trackY + sliderH + spacing, 1);
 
+#endif
             setBrightness(val, false);
             redraw = false;
         }
@@ -197,7 +298,11 @@ void setBrightnessMenu() {
             const int touchY = touchPoint.y;
             touchPoint.Clear();
 
+#if __has_include(<ultra_ui.h>)
+            const int touchPadding=26;
+#else
             const int touchPadding = 10;
+#endif
             if (touchX >= boxX && touchX <= boxX + contentWidth && touchY >= trackY - touchPadding &&
                 touchY <= trackY + sliderH + touchPadding) {
                 int clampedX = touchX;
@@ -273,7 +378,11 @@ void setDimmerTimeMenu() {
         {"60s",      [=]() { bruceConfig.setDimmer(60); }, bruceConfig.dimmerSet == 60},
         {"Disabled", [=]() { bruceConfig.setDimmer(0); },  bruceConfig.dimmerSet == 0 },
     };
+#if __has_include(<ultra_ui.h>)
+    loopOptions(options, MENU_TYPE_SUBMENU, "Auszeit", idx);
+#else
     loopOptions(options, idx);
+#endif
 }
 
 /*********************************************************************
@@ -865,6 +974,9 @@ const char *ntpServer = "pool.ntp.org";
 WiFiUDP ntpUDP;
 NTPClient timeClient(ntpUDP, ntpServer, 0, 0);
 
+#if __has_include(<ultra_ui.h>)
+#include "ultra_time.h"
+#endif
 void setClock() {
 #if defined(HAS_RTC)
     RTC_TimeTypeDef TimeStruct;
@@ -876,9 +988,11 @@ void setClock() {
 #endif
 #endif
 
+    // Defer mode changes until the user has completed the selected flow.
+    bool useNtp = bruceConfig.automaticTimeUpdateViaNTP;
     options = {
-        {"Via NTP Set Timezone",                                                 [&]() { bruceConfig.setAutomaticTimeUpdateViaNTP(true); } },
-        {"Set Time Manually",                                                    [&]() { bruceConfig.setAutomaticTimeUpdateViaNTP(false); }},
+        {"Via NTP Set Timezone",                                                 [&]() { useNtp = true; } },
+        {"Set Time Manually",                                                    [&]() { useNtp = false; }},
         {("Daylight Savings " + String(bruceConfig.dst ? "On" : "Off")).c_str(),
          [&]() {
              bruceConfig.setDST(!bruceConfig.dst);
@@ -891,13 +1005,16 @@ void setClock() {
          }                                                          }
     };
 
+#if __has_include(<ultra_ui.h>)
+    if(bruceConfig.tmz==1)options[2]=Option("Sommerzeit CH: Auto",[](){
+        displayInfo("Schweiz: März / Oktober",true);returnToMenu=true;
+    });
+#endif
     addOptionToMainMenu();
-    loopOptions(options);
+    if (loopOptions(options) < 0 || returnToMenu) return;
 
-    if (returnToMenu) return;
-
-    if (bruceConfig.automaticTimeUpdateViaNTP) {
-        if (!wifiConnected) wifiConnectMenu();
+    if (useNtp) {
+        if (!wifiConnected && !wifiConnectMenu()) return;
 
         options.clear();
 
@@ -983,8 +1100,8 @@ void setClock() {
 
         addOptionToMainMenu();
 
-        loopOptions(options, idx);
-
+        if (loopOptions(options, idx) < 0 || returnToMenu) return;
+        if (!bruceConfig.automaticTimeUpdateViaNTP) bruceConfig.setAutomaticTimeUpdateViaNTP(true);
         updateClockTimezone();
 
     } else {
@@ -996,6 +1113,7 @@ void setClock() {
         }
 
         hr = loopOptions(options, MENU_TYPE_SUBMENU, "Set Hour");
+        if (hr < 0 || hr >= 12) return;
         options.clear();
 
         for (int i = 0; i < 60; i++) {
@@ -1004,6 +1122,7 @@ void setClock() {
         }
 
         mn = loopOptions(options, MENU_TYPE_SUBMENU, "Set Minute");
+        if (mn < 0 || mn >= 60) return;
         options.clear();
 
         options = {
@@ -1011,10 +1130,21 @@ void setClock() {
             {"PM", [&]() { am = 12; }},
         };
 
-        loopOptions(options);
+        if (loopOptions(options) < 0) return;
+        if (bruceConfig.automaticTimeUpdateViaNTP) bruceConfig.setAutomaticTimeUpdateViaNTP(false);
 
 #if defined(HAS_RTC)
+#if __has_include(<ultra_ui.h>)
+        tm manual=ultraLocal(_rtc.getTimeStruct());
+        if(!ultraStandard(manual,hr+am,mn)){displayError("Zeit nicht gültig",true);return;}
+        RTC_DateTypeDef date{};
+        date.Year=manual.tm_year+1900;date.Month=manual.tm_mon+1;
+        date.Date=manual.tm_mday;date.WeekDay=manual.tm_wday;
+        _rtc.SetDate(&date);
+        TimeStruct.Hours=manual.tm_hour;
+#else
         TimeStruct.Hours = hr + am;
+#endif
         TimeStruct.Minutes = mn;
         TimeStruct.Seconds = 0;
         _rtc.SetTime(&TimeStruct);
@@ -1234,7 +1364,9 @@ int gsetIrRxPin(bool set) {
 int gsetRfTxPin(bool set) {
     int result = bruceConfigPins.rfTx;
 
+#if !defined(BOARD_HIDDEN_MENUS) // eigen: on the Ultra i2c_bus.sda is the system I2C (PMU/touch/RTC)
     if (result < 0) bruceConfigPins.setRfTxPin(bruceConfigPins.i2c_bus.sda);
+#endif
     if (set) {
         options.clear();
         std::vector<std::pair<const char *, int>> pins;

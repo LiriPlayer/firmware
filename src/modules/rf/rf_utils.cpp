@@ -339,6 +339,7 @@ bool initRfModule(String mode, float frequency) {
 
         if (mode == "tx") {
             gsetRfTxPin(false);
+            if (bruceConfigPins.rfTx < 0) return false; // eigen: no RF TX hardware
             if (bruceConfigPins.SDCARD_bus.checkConflict(bruceConfigPins.rfTx)) sdcardSPI.end();
             gpio_reset_pin((gpio_num_t)bruceConfigPins.rfTx);
             pinMode(bruceConfigPins.rfTx, OUTPUT);

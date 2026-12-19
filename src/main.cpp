@@ -81,15 +81,28 @@ keyStroke KeyStroke;
 volatile int32_t RotaryNetSteps = 0;
 
 TaskHandle_t xHandle;
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_stop.inc"
+#else
+static constexpr bool ultraResume=false;
+#endif
 void __attribute__((weak)) taskInputHandler(void *parameter) {
     auto timer = millis();
     while (true) {
+#if __has_include(<ultra_ui.h>)
+        ultraService();
+#endif
         checkPowerSaveTime();
         // Sometimes this task run 2 or more times before looptask,
         // and navigation gets stuck, the idea here is run the input detection
         // if AnyKeyPress is false, or rerun if it was not renewed within 75ms (arbitrary)
         // because AnyKeyPress will be true if didn´t passed through a check(bool var)
-        if (!AnyKeyPress || millis() - timer > 75) {
+        #if __has_include(<ultra_ui.h>)
+        if (!AnyKeyPress || millis() - timer > (EscPress || SerialCmdPress ? 320 : 85))
+#else
+        if (!AnyKeyPress || millis() - timer > 75)
+#endif
+        {
             // Held across the whole update so consumers never observe a half-written state
             inputLock();
             NextPress = false;
@@ -180,7 +193,22 @@ volatile int tftHeight = TFT_WIDTH;
  **  Function: begin_storage
  **  Config LittleFS and SD storage
  *********************************************************************/
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_storage.h"
+#endif
 void begin_storage() {
+#if __has_include(<ultra_ui.h>)
+    const bool mounted=setupLittleFS();
+    RAM_LOG("after LittleFS");
+    const bool card=setupSdCard();
+    if(!mounted) {
+        Serial.println("[UltraFS] mount failed, defaults in RAM");
+        return;
+    }
+    bruceConfig.fromFile(false);
+    bruceConfigPins.fromFile(false);
+    UltraStorage::ensureLift(card);
+#else
     if (!setupLittleFS()) {
         LittleFS.format();
         setupLittleFS();
@@ -189,6 +217,7 @@ void begin_storage() {
     bool checkFS = setupSdCard();
     bruceConfig.fromFile(checkFS);
     bruceConfigPins.fromFile(checkFS);
+#endif
 }
 
 /*********************************************************************
@@ -241,9 +270,11 @@ void setup_gpio() {
     bool hasSysI2C = bruceConfigPins.sys_i2c.sda >= 0 && bruceConfigPins.sys_i2c.scl >= 0;
     ioExpander.init(IO_EXPANDER_ADDRESS, hasSysI2C ? getSysI2CBus() : &Wire);
 
+#if !__has_include(<ultra_ui.h>)
     initCC1101once(acquireSPIBus(
         bruceConfigPins.CC1101_bus.sck, bruceConfigPins.CC1101_bus.miso, bruceConfigPins.CC1101_bus.mosi
     ));
+#endif
     // acquireSPIBus() returns nullptr when these pins have no hardware controller left (e.g.
     // ARDUINO_M5STICK_C_PLUS and others that don't share SPI with the display/SD/aux bus);
     // initCC1101once(NULL) lets the driver fall back to managing the default SPI object itself.
@@ -465,7 +496,14 @@ void setup() {
     Serial.setRxBufferSize(
         SAFE_STACK_BUFFER_SIZE / 4
     ); // Must be invoked before Serial.begin(). Default is 256 chars
+#if __has_include(<ultra_ui.h>)
+    // eigen 13f: room for a few lines while the PC is slow; see SerialGuard.
+    Serial.setTxBufferSize(SerialGuard::txSize);
+#endif
     Serial.begin(115200);
+#if __has_include(<ultra_ui.h>)
+    ultraSerialGuardStart();
+#endif
 
     log_d("Total heap: %d", ESP.getHeapSize());
     log_d("Free heap: %d", ESP.getFreeHeap());
@@ -554,11 +592,16 @@ void setup() {
     _late_setup_gpio();
 #if !defined(USE_DUMMY_TFT)
     bruceConfig.openThemeFile(bruceConfig.themeFS(), bruceConfig.themePath, false);
-    if (!bruceConfig.instantBoot) {
+#if __has_include(<ultra_ui.h>)
+    ultraResume=ultraBootMark==ultraHomeMark && esp_reset_reason()==ESP_RST_SW;
+    ultraBootMark=0;
+    if(ultraResume) Serial.println("[Home] radio autostart skipped");
+#endif
+    if (!ultraResume && !bruceConfig.instantBoot) {
         boot_screen_anim();
         startup_sound();
     }
-    if (bruceConfig.wifiAtStartup) {
+    if (!ultraResume && bruceConfig.wifiAtStartup) {
         log_i("Loading Wifi at Startup");
         xTaskCreate(
             wifiConnectTask,   // Task function
@@ -574,7 +617,7 @@ void setup() {
     startSerialCommandsHandlerTask(true);
 
     wakeUpScreen();
-    if (bruceConfig.startupApp != "" && !startupApp.startApp(bruceConfig.startupApp)) {
+    if (!ultraResume && bruceConfig.startupApp != "" && !startupApp.startApp(bruceConfig.startupApp)) {
         bruceConfig.setStartupApp("");
     }
 

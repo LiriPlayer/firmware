@@ -1,4 +1,11 @@
 #include "display.h"
+#if __has_include(<ultra_ui.h>)
+#include <ultra_ui.h>
+#include "ultra_menu_state.h"
+#include "ultra_activity.h"
+#include "ultra_time.h"
+#define ULTRA_ROUNDED_UI 1
+#endif
 #include "epaper.h"
 #include "core/wifi/webInterface.h" // for server
 #include "core/wifi/wg.h"           //for isConnectedWireguard to print wireguard lock
@@ -122,8 +129,80 @@ static void drawGradientButton(
 ** Function name: TouchFooter
 ** Description:   Draw touch screen footer
 ***************************************************************************************/
+#ifdef ULTRA_ROUNDED_UI
+namespace MenuType {
+#include "ultra_menu_font.inc"
+// Decode one character without cutting through a UTF-8 sequence.
+static const Letter &next(const String &s,int &i) {
+    const uint8_t c=s[i++];
+    if(c>=32 && c<=126) return letters[c-32];
+    if(c<32) return letters[0];
+    if(c==195 && i<int(s.length())) {
+        const uint8_t extra[]={164,182,188,132,150,156,159,169,168,160};
+        for(int j=0;j<10;j++) if(uint8_t(s[i])==extra[j]) {++i;return letters[95+j];}
+    }
+    while(i<int(s.length()) && (s[i]&192)==128) ++i;
+    return letters['?'-32];
+}
+static int fit(const String &s,int from,int room,bool words) {
+    int end=from,word=from;
+    while(end<int(s.length())) {
+        int i=end;
+        room-=next(s,i).advance;
+        if(room<0) return words && word>from ? word : end;
+        if(s[end]==' ') word=i;
+        end=i;
+    }
+    return end;
+}
+}
+void ultraText(const String &s,int cx,int cy,int room,uint16_t ink,uint16_t bg) {
+    using namespace MenuType;
+    int width=0;
+    const int n=s.length();
+    for(int i=0;i<n;) width+=next(s,i).advance;
+    if(width>room) {
+        if(room<16) return;
+        ultraText(s.substring(0,fit(s,0,room-16,false))+"..",cx,cy,room,ink,bg);
+        return;
+    }
+    if(tft.getLogging()) {
+        tft.setTextColor(ink,bg);
+        tft.setTextSize(FP);
+        tft.log_drawString(s,DRAWCENTRESTRING,cx,cy-8);
+        tft.drawString("",0,0); // end the logger's draw scope without painting bitmap text
+    }
+    auto *canvas=tft.native();
+    if(!canvas) return;
+    const uint16_t shades[]={bg,blendColors(bg,ink,85),blendColors(bg,ink,170),ink};
+    int x=cx-width/2;
+    for(int i=0;i<n;) {
+        const auto &g=next(s,i);
+        int p=g.pos;
+        for(int y=0;y<g.h;y++) for(int j=0;j<g.w;j++,p++) {
+            const int a=(MenuType::bits[p/4]>>((p%4)*2))&3;
+            if(a) canvas->drawPixel(x+g.x+j,cy+8+g.y+y,shades[a]);
+        }
+        x+=g.advance;
+    }
+}
+
+#endif
 void TouchFooter(uint16_t color) {
 #if defined(HAS_TOUCH)
+#ifdef ULTRA_ROUNDED_UI
+    const int top = tftHeight;
+    tft.setTextColor(color);
+    tft.setTextSize(FP);
+    for (int i = 0; i < 3; i++) {
+        const int left = UltraUI::footerEdge(tftWidth, i) + 2;
+        const int right = UltraUI::footerEdge(tftWidth, i + 1) - 2;
+        const uint16_t bg=i==1?0xfcaa:0x1145;
+        tft.fillRoundRect(left,top,right-left,UltraUI::footerHeight,11,bg);
+        ultraText(i==0?"<":i==1?"OK":">",(left+right)/2,top+11,right-left-10,i==1?0:0xffff,bg);
+    }
+    tft.setTextSize(FM);
+#else
     const int third = tftWidth / 3;
     const int gap = 2;
     // Fixed size, ending 1 px above the bottom of the screen; the main border stays clear of them
@@ -149,6 +228,7 @@ void TouchFooter(uint16_t color) {
         tft.drawCentreString(label, (left + right) / 2, top + (height - (LH - 1) * FM) / 2, 1);
     }
 #endif
+#endif
 }
 
 #if defined(HAS_TOUCH)
@@ -157,11 +237,18 @@ static inline bool inRect(int px, int py, int x, int y, int w, int h) {
 }
 
 // Close button rectangle
+#ifdef ULTRA_ROUNDED_UI
+#define CLOSE_BTN_W UltraUI::closeWidth
+#define CLOSE_BTN_H 26
+#define CLOSE_BTN_X (tftWidth - UltraUI::statusInset - CLOSE_BTN_W)
+#define CLOSE_BTN_Y 9
+#else
 #define CLOSE_BTN_W (5 * LW * FM + 4)
 #define CLOSE_BTN_H (LH * FM + 4)
 #define CLOSE_BTN_X (tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE - CLOSE_BTN_W)
 #define CLOSE_BTN_Y BORDER_OFFSET_FROM_SCREEN_EDGE
 
+#endif
 /***************************************************************************************
 ** Function name: drawCloseButton
 ** Description:   Close button in the top-right corner (a drawn X, not text). It fills the same rectangle
@@ -188,7 +275,7 @@ static void drawCloseButton() {
 }
 
 // Page up/down buttons gradient fill like the sub menu items with a triangle and drawn faded when not usable.
-static void drawPageButton(int x, int y, int w, int h, bool up, bool enabled) {
+[[maybe_unused]] static void drawPageButton(int x, int y, int w, int h, bool up, bool enabled) {
     const uint16_t pri = bruceConfig.priColor;
     const uint16_t bg = bruceConfig.bgColor;
 #if defined(E_PAPER_DISPLAY)
@@ -305,7 +392,7 @@ std::vector<String> wrapText(const String &text, int maxCharsPerLine) {
             splitPos = maxCharsPerLine;
         }
         lines.push_back(remaining.substring(0, splitPos));
-        remaining = remaining.substring(splitPos + 1);
+        remaining = remaining.substring(splitPos + (remaining[splitPos]==' ' ? 1 : 0));
     }
     return lines;
 }
@@ -318,6 +405,26 @@ void displayRedStripe(const String &text, uint16_t fgcolor, uint16_t bgcolor) {
     // detect if not running in interactive mode -> show nothing onscreen and return immediately
     // if (server || isSleeping || isScreenOff) return; // webui is running
 
+#ifdef ULTRA_ROUNDED_UI
+    GuitionCanvasGuard frame;
+    const int w=tftWidth-80;
+    const int rows=(tftHeight-104)/27;
+    int cuts[20]={},used=0;
+    while(used<min(rows,19) && cuts[used]<int(text.length())) {
+        const int end=MenuType::fit(text,cuts[used],w-36,true);
+        cuts[++used]=end;
+    }
+    const int height=used*27+34,top=(tftHeight-height)/2;
+    tft.fillRoundRect(40,top,w,height,20,0x10e5);
+    tft.fillRoundRect(tftWidth/2-24,top+6,48,5,2,bgcolor);
+    for(int j=0;j<used;j++) {
+        String line=text.substring(cuts[j],cuts[j+1]);
+        line.trim();
+        if(j==used-1 && cuts[used]<int(text.length())) line+="..";
+        ultraText(line,tftWidth/2,top+30+j*27,w-36,TFT_WHITE,0x10e5);
+    }
+    return;
+#endif
     int size;
     if (fgcolor == bgcolor && fgcolor == TFT_WHITE) fgcolor = TFT_BLACK;
 
@@ -686,6 +793,201 @@ static bool s_subHideSelection = false;
 static bool s_submenuChromeDrawn = false;
 #endif
 
+#ifdef ULTRA_ROUNDED_UI
+extern bool ultraMenuRest();
+extern void ultraSlide(int direction);
+extern volatile bool ultraSwipeEnabled;
+extern volatile int ultraDragX, ultraDragY;
+
+// eigen 13d: bottom navigation of the main tile menu and the submenus, in the
+// style of the case bezel: graphite capsule with an accent outline, home (clock)
+// or back (arrow) as an accent pill in the middle, large chevrons at the sides.
+// drag > 0 pulls the previous page, < 0 the next one (finger follows).
+void ultraPaintNav(bool paging, int drag, bool clock) {
+    constexpr uint16_t body = 0x18E3, accent = 0xFCAA, pullBg = 0x1145, pullInk = 0x7739, off = 0x528A;
+    const int w = tftWidth, x0 = UltraUI::navPad, x1 = w - UltraUI::navPad;
+    const int y = UltraUI::navTop(tftHeight), h = UltraUI::navHeight, r = h / 2, cy = y + h / 2;
+    tft.fillRoundRect(x0, y, x1 - x0, h, r, body);
+    tft.drawRoundRect(x0, y, x1 - x0, h, r, accent);
+    tft.drawRoundRect(x0 + 1, y + 1, x1 - x0 - 2, h - 2, r - 1, accent);
+    const int m0 = UltraUI::navEdge(w, 1) + 2, m1 = UltraUI::navEdge(w, 2) - 2, cx = (m0 + m1) / 2;
+    tft.fillRoundRect(m0, y + 6, m1 - m0, h - 12, (h - 12) / 2, accent);
+    if (clock) {
+        tft.drawCircle(cx, cy, 14, TFT_BLACK);
+        tft.drawCircle(cx, cy, 13, TFT_BLACK);
+        tft.drawFastVLine(cx, cy - 9, 10, TFT_BLACK);
+        tft.drawFastVLine(cx + 1, cy - 9, 10, TFT_BLACK);
+        tft.drawLine(cx, cy, cx + 7, cy + 4, TFT_BLACK);
+        tft.drawLine(cx, cy + 1, cx + 7, cy + 5, TFT_BLACK);
+    } else {
+        for (int d = -1; d <= 1; d++) {
+            tft.drawLine(cx - 13, cy + d, cx - 3, cy - 10 + d, TFT_BLACK);
+            tft.drawLine(cx - 13, cy + d, cx - 3, cy + 10 + d, TFT_BLACK);
+            tft.drawFastHLine(cx - 12, cy + d, 25, TFT_BLACK);
+        }
+    }
+    for (int side = 0; side <= 2; side += 2) {
+        const int dir = side == 0 ? -1 : 1;
+        const bool pulling = (side == 0 && drag > 0) || (side == 2 && drag < 0);
+        const int s0 = side == 0 ? x0 + 6 : UltraUI::navEdge(w, 2) + 4;
+        const int s1 = side == 0 ? UltraUI::navEdge(w, 1) - 4 : x1 - 6;
+        if (pulling) tft.fillRoundRect(s0, y + 6, s1 - s0, h - 12, (h - 12) / 2, pullBg);
+        const int sx = (s0 + s1) / 2 + (side == 0 ? 4 : -4) - (pulling ? drag : 0);
+        const uint16_t ink = pulling ? pullInk : (paging ? TFT_WHITE : off);
+        for (int t = -1; t <= 1; ++t) {
+            tft.drawLine(sx + t - 6 * dir, cy - 12, sx + t + 6 * dir, cy, ink);
+            tft.drawLine(sx + t - 6 * dir, cy + 12, sx + t + 6 * dir, cy, ink);
+        }
+    }
+}
+
+// Same zones for every tile menu. Taps in the lower part are logged so real
+// finger positions can be read over USB ("[Nav] tap x,y -> slot").
+int ultraNavHit(int x, int y) {
+    const int slot = UltraUI::navSlot(tftWidth, tftHeight, x, y);
+    if (y >= tftHeight - 90) Serial.printf("[Nav] tap %d,%d -> %d\n", x, y, slot);
+    return slot;
+}
+
+namespace {
+constexpr int tileCount = 6;
+constexpr int tileGap = 10;
+constexpr uint16_t tileOrange = 0xFCAA;
+constexpr uint16_t tileMint = 0x7739;
+constexpr uint16_t tileDark = 0x10E5;
+constexpr uint16_t tileGreen = 0x1145;
+
+struct UltraMenuRect {
+    int x, y, w, h;
+    bool contains(int px, int py) const { return inRect(px, py, x, y, w, h); }
+};
+
+// The same half-open boxes drive drawing and hit tests, including the last page.
+UltraMenuRect ultraTile(int slot) {
+    const int x = 34, y = UltraUI::listTop;
+    const int dx = (tftWidth - 2 * x + tileGap) / 2;
+    const int dy = (tftHeight - 50 - y + tileGap) / 3;
+    return {x + (slot % 2) * dx, y + (slot / 2) * dy, dx - tileGap, dy - tileGap};
+}
+
+void ultraDrawNav(bool paging, int drag = 0) { ultraPaintNav(paging, drag, false); }
+
+// Word wrap ordinary names. For long paths and identifiers, cycle complete
+// fixed-width chunks on the focused tile only. No pause in the input loop.
+void ultraDrawLabel(const String &source, const UltraMenuRect &b, bool focused,uint16_t ink,uint16_t bg) {
+    const int room=b.w-22, pitch=26, n=source.length();
+    const int rows=min(4,max(1,(b.h-12)/pitch));
+    int cuts[5]={}, used=0, page=0;
+    const uint32_t now=millis(),elapsed=now-s_submenuMarqueeStartMs;
+    const unsigned target=focused?elapsed/1800u:0;
+    do {
+        cuts[0]=cuts[used];
+        used=0;
+        while(used<rows && cuts[used]<n) {
+            int end=MenuType::fit(source,cuts[used],room,true);
+            if(end==cuts[used]) return;
+            cuts[++used]=end;
+        }
+        if(cuts[used]==n && page<int(target)) {
+            s_submenuMarqueeStartMs=now;
+            ultraDrawLabel(source,b,focused,ink,bg);
+            return;
+        }
+    } while(page++<int(target));
+    if(focused && (target || cuts[used]<n)) {
+        s_submenuMarqueeActive=true;
+        s_submenuMarqueeNextMs=now+(1800u-elapsed%1800u);
+    }
+    for(int j=0;j<used;j++) {
+        String line=source.substring(cuts[j],cuts[j+1]);
+        line.trim();
+        if(!focused && j==used-1 && cuts[used]<n) line+="..";
+        ultraText(line,b.x+b.w/2,b.y+b.h/2+(2*j+1-used)*pitch/2,room,ink,bg);
+    }
+}
+
+void ultraDrawSubmenu(int index, std::vector<Option> &opts, const char *title, bool partial) {
+    GuitionCanvasGuard frame;
+    const int count = static_cast<int>(opts.size());
+    if (index < 0 || index >= count) return;
+    const int first = index - index % tileCount;
+    const int pages = (count + tileCount - 1) / tileCount;
+    const bool newPage = !s_submenuChromeDrawn || first != s_submenuViewFirst;
+    if (s_submenuMarqueeIndex != index) s_submenuMarqueeStartMs = millis();
+    s_submenuMarqueeActive = false;
+    if (newPage) {
+        tft.fillScreen(TFT_BLACK);
+        tft.setTextDatum(TL_DATUM);
+        drawStatusBar();
+        String heading = title && *title ? String(title) : String("Menu");
+        heading.replace('\n', ' ');
+        heading.replace('\r', ' ');
+        const String page = pages > 1 ? "  " + String(first / tileCount + 1) + "/" + String(pages) : String("");
+        const int room=tftWidth-2*UltraUI::titleInset;
+        const int keep=room-16-int(page.length())*15;
+        if(MenuType::fit(heading,0,room-int(page.length())*15,false)<int(heading.length()))
+            heading=heading.substring(0,MenuType::fit(heading,0,keep,false))+"..";
+        ultraText(heading+page,tftWidth/2,46,room,tileMint,TFT_BLACK);
+        ultraDrawNav(pages > 1);
+        s_submenuChromeDrawn = true;
+        s_submenuViewFirst = first;
+        for (auto &o : opts) o.w = o.h = 0;
+    }
+    for (int i = first; i < min(count, first + tileCount); ++i) {
+        const bool focus = index == i;
+        if (!newPage && !focus && (partial || i != s_submenuMarqueeIndex)) continue;
+        auto &o = opts[i];
+        const auto b = ultraTile(i - first);
+        o.x = b.x; o.y = b.y; o.w = b.w; o.h = b.h;
+        const int radius = 16;
+        const uint16_t fill = focus ? 0x3923 : (o.selected ? tileGreen : tileDark);
+        tft.fillRoundRect(b.x, b.y, b.w, b.h, radius, fill);
+        if (focus || o.hasColor || o.selected) {
+            const uint16_t border = focus ? tileOrange : (o.hasColor ? o.color : tileMint);
+            for (int d = 0; d < (focus ? 3 : 1); ++d)
+                tft.drawRoundRect(b.x + d, b.y + d, b.w - 2 * d, b.h - 2 * d, radius - d, border);
+        }
+        if (o.hasColor && title && strcmp(title,"Themen")==0 && count==6) {
+            const int cx=b.x+b.w/2, cy=b.y+b.h/2;
+            ultraText(o.label,cx,cy-15,b.w-14,TFT_WHITE,fill);
+            tft.fillRoundRect(cx-36,cy+4,72,22,11,o.color);
+            tft.drawRoundRect(cx-36,cy+4,72,22,11,0x8410);
+            continue;
+        }
+        if (title && strcmp(title,"Schnellzugriff")==0 && count==6) {
+            const int cut=o.label.indexOf(": ");
+            if(cut>0){
+                const int cx=b.x+b.w/2, cy=b.y+b.h/2;
+                ultraText(o.label.substring(0,cut),cx,cy-15,b.w-14,TFT_WHITE,fill);
+                const String state=o.label.substring(cut+2);
+                const uint16_t ink=state=="Fehler"?0xfcaa:state=="Aus"?0xbdf7:tileMint;
+                ultraText(state,cx,cy+15,b.w-14,ink,fill);
+                continue;
+            }
+        }
+        if (o.selected || o.hasColor)
+            tft.fillRoundRect(b.x + b.w / 2 - 14, b.y + 5, 28, 4, 2, o.hasColor ? o.color : tileMint);
+        ultraDrawLabel(o.label,b,focus,!o.enabled ? 0x8410 : (o.selected ? tileMint : TFT_WHITE),fill);
+    }
+    s_submenuMarqueeIndex = index;
+    tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+    tft.setTextSize(FP);
+}
+
+int ultraTurnPage(const std::vector<Option> &opts, int index, int direction) {
+    const int count = static_cast<int>(opts.size());
+    const int pages = (count + tileCount - 1) / tileCount;
+    int p = index / tileCount;
+    for (int step = 1; step < pages; ++step) {
+        p = (p + direction + pages) % pages;
+        for (int i = p * tileCount; i < min(count, (p + 1) * tileCount); ++i)
+            if (opts[i].enabled) return i;
+    }
+    return index;
+}
+} // namespace
+#endif
+
 /*********************************************************************
 **  Function: loopOptions
 **  Where you choose among the options in menu
@@ -697,7 +999,22 @@ int loopOptions(
     if (options.empty()) return -1;
     // Submenus and regular (non-compact) menus use the menu from drawSubmenu()
     // Compact menus and the main menu keep the plain drawOptions().
+#ifdef ULTRA_ROUNDED_UI
+    if(ultraStopping())return -1;
+    struct MenuLevel {
+        MenuLevel(){++ultraDepth;ultraChildBack=false;}
+        ~MenuLevel(){--ultraDepth;}
+    } level;
+    UltraFrameScope menuFrame(false,nullptr);
+    compact=false; // context menus use the same safe tiles and hit targets
+#endif
     const bool itemList = menuType == MENU_TYPE_SUBMENU || (menuType == MENU_TYPE_REGULAR && !compact);
+#ifdef ULTRA_ROUNDED_UI
+    // Save before overriding it, including when a child is opened by another menu.
+    const bool prevTouchZoneOutsideFooterEnabled = touchZoneOutsideFooterEnabled;
+    int lastDrag = 0, slideDir = 0;
+    uint32_t dragAt = 0;
+#endif
 
     // Tap an item to select it, tap it again to enter it (see the tap handling below).
     bool useTapToSelect = menuType == MENU_TYPE_REGULAR || menuType == MENU_TYPE_SUBMENU ||
@@ -716,7 +1033,9 @@ int loopOptions(
     // the screen itself is cleared by drawMainBorder() below. No-op on other displays.
     if (menuType == MENU_TYPE_MAIN || menuType == MENU_TYPE_SUBMENU) epaperRequestFullRefresh();
 
+#ifndef ULTRA_ROUNDED_UI
     bool prevTouchZoneOutsideFooterEnabled = touchZoneOutsideFooterEnabled;
+#endif
     if (useTapToSelect) touchZoneOutsideFooterEnabled = false;
 
     auto findFirstEnabled = [&]() -> int {
@@ -740,7 +1059,12 @@ int loopOptions(
     if (index < 0 || index >= static_cast<int>(options.size())) index = 0;
     if (!options[index].enabled) {
         int firstEnabled = findFirstEnabled();
-        if (firstEnabled < 0) return -1;
+        if (firstEnabled < 0) {
+#ifdef ULTRA_ROUNDED_UI
+            touchZoneOutsideFooterEnabled = prevTouchZoneOutsideFooterEnabled;
+#endif
+            return -1;
+        }
         index = firstEnabled;
     }
 
@@ -784,10 +1108,44 @@ int loopOptions(
     s_subScrollRow = -1;           // start with the view following the selection
     s_subHideSelection = itemList; // touch: nothing is selected until a button press moves the selection
 #endif
+#ifdef ULTRA_ROUNDED_UI
+    if (itemList) {
+        inputLock();
+        touchPoint.Clear();
+        SelPress = false;
+        NextPagePress = false; PrevPagePress = false;
+        ultraSwipeEnabled = true;
+        inputUnlock();
+        s_subHideSelection = false;
+        s_submenuMarqueeActive = false;
+        s_pageUpVisible = s_pageDownVisible = false;
+    } else
+#endif
     if (!compact) drawMainBorder();
     while (1) {
         // Check for shutdown before drawing menu to avoid drawing a black bar on the screen
         if (exit) break;
+#ifdef ULTRA_ROUNDED_UI
+        if(ultraStopping()){index=-1;break;}
+        if(ultraShowAlarm()){firstRender=redraw=true;}
+        if (itemList && ultraMenuRest()) {
+            inputLock();
+            touchPoint.Clear();
+            NextPagePress = false; PrevPagePress = false;
+            SelPress = false; PrevPress = false; NextPress = false; UpPress = false; DownPress = false; EscPress = false;
+            AnyKeyPress = false;
+            ultraSwipeEnabled = true;
+            touchZoneOutsideFooterEnabled = false;
+            inputUnlock();
+            tapActivate = false;
+            lastDrag = slideDir = 0;
+            firstRender = redraw = true;
+        }
+        if (index < 0 || index >= static_cast<int>(options.size())) {
+            index = -1;
+            break;
+        }
+#endif
         if (menuType == MENU_TYPE_MAIN) {
             checkReboot();
             if (devModeCounter >= 5 && !bruceConfig.devMode) {
@@ -808,6 +1166,9 @@ int loopOptions(
             options[index].hovered = true;
 
             bool renderedByLambda = false;
+#ifdef ULTRA_ROUNDED_UI
+            if(!itemList)
+#endif
             if (options[index].hover)
                 renderedByLambda = options[index].hover(options[index].hoverPointer, true);
 
@@ -831,7 +1192,14 @@ int loopOptions(
                         subPrevIndex = index;
                     }
 #endif
+#ifdef ULTRA_ROUNDED_UI
+                    if (slideDir) ultraSlide(slideDir);
+#endif
                     drawSubmenu(index, options, subText);
+#ifdef ULTRA_ROUNDED_UI
+                    if (slideDir) ultraSlide(0);
+                    slideDir = 0;
+#endif
                 } else
                     coord = drawOptions(
                         index,
@@ -844,6 +1212,9 @@ int loopOptions(
                         compact
                     );
             }
+#ifdef ULTRA_ROUNDED_UI
+            ultraPublish(options,menuOptionLabel,index);
+#endif
             if (firstRender) menuOpenTs = millis();
             firstRender = false;
             redraw = false;
@@ -858,6 +1229,66 @@ int loopOptions(
 
 #if defined(HAS_TOUCH)
         if (itemList) {
+#ifdef ULTRA_ROUNDED_UI
+            // Read the release as one event so coordinates cannot change mid-hit-test.
+            const int dragX = ultraDragX, dragY = ultraDragY;
+            const int axis = abs(dragX) >= abs(dragY) ? dragX : dragY;
+            const int drag = max(-9, min(9, axis / 5));
+            if (options.size() > tileCount && drag != lastDrag &&
+                (drag == 0 || millis() - dragAt >= 32)) {
+                ultraDrawNav(true, drag);
+                lastDrag = drag;
+                dragAt = millis();
+            }
+
+            if (touchPoint.pressed || NextPagePress || PrevPagePress) {
+                inputLock();
+                const bool tapped = touchPoint.pressed;
+                const int tx = touchPoint.x, ty = touchPoint.y;
+                int dir = NextPagePress ? 1 : (PrevPagePress ? -1 : 0);
+                NextPagePress = false; PrevPagePress = false;
+                touchPoint.pressed = false;
+                AnyKeyPress = false;
+                inputUnlock();
+                if (!dir && tapped) {
+                    const int nav = ultraNavHit(tx, ty);
+                    if (nav == 1) {
+                        if(ultraBack()) continue;
+                        index = -1;
+                        break;
+                    }
+                    if (nav == 0) dir = -1;
+                    else if (nav == 2) dir = 1;
+                    else {
+                        int first = index - index % tileCount;
+                        for (int pos = first; pos < min(int(options.size()), first + tileCount); ++pos) {
+                            if (options[pos].enabled && options[pos].contain(tx, ty)) {
+                                index = pos;
+                                tapActivate = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (dir) {
+                    const int target = ultraTurnPage(options, index, dir);
+                    if (target != index) slideDir = dir;
+                    index = target;
+                    lastDrag = 0;
+                    ultraDrawNav(options.size() > tileCount);
+                    redraw = true;
+                    continue;
+                }
+                if (tapActivate) {
+                    // A simultaneous BOOT event must never move to a different target.
+                    check(PrevPress);
+                    check(NextPress);
+                    check(UpPress);
+                    check(DownPress);
+                    check(SelPress);
+                }
+            }
+#else
             if (touchPoint.pressed) {
                 const uint32_t now = millis();
                 const bool fresh = now - subLastTouchMs > 250; // only the first sample of a touch
@@ -898,6 +1329,7 @@ int loopOptions(
                     }
                 }
             }
+#endif
         }
         // Tap the "[ x ]" close button to fire EscPress, same as the top-left zone used to.
         if (showEscButton && touchPoint.pressed &&
@@ -971,7 +1403,11 @@ int loopOptions(
         }
 #endif
 
+#ifdef ULTRA_ROUNDED_UI
+        if (!itemList && pageJumpSize > 0) {
+#else
         if (pageJumpSize > 0) {
+#endif
             if (check(NextPagePress)) {
                 index += pageJumpSize;
                 if (index >= static_cast<int>(options.size())) index = static_cast<int>(options.size()) - 1;
@@ -1074,7 +1510,7 @@ int loopOptions(
                 redraw = true;
 #else
                 long _tmp = millis();
-#ifndef HAS_ENCODER // T-Embed doesn't need it
+#if !defined(HAS_ENCODER) && !defined(HAS_1_BUTTON) // eigen: 1-button Prev is a pulse, no hold-to-exit wait
                 LongPress = true;
                 while (PrevPress && menuType != MENU_TYPE_MAIN) {
                     if (millis() - _tmp > 200)
@@ -1123,12 +1559,16 @@ int loopOptions(
         */
         // Prevent immediate selection if the SEL button was already being held when the menu opened.
         // Allow a short grace period for the user to release the button first.
-        static const unsigned long MENU_SELECT_IGNORE_MS = 600; // ms to ignore SEL after menu opens
+        static const unsigned long MENU_SELECT_IGNORE_MS = 250; // ms to ignore SEL after menu opens
 
         if (forceMenuOption >= 0 || tapActivate ||
             (millis() - menuOpenTs > MENU_SELECT_IGNORE_MS && check(SelPress))) {
             tapActivate = false;
+#ifdef ULTRA_ROUNDED_UI
+            int chosen = index;
+#else
             uint16_t chosen = index;
+#endif
             if (forceMenuOption >= 0) {
                 chosen = forceMenuOption;
                 forceMenuOption = -1; // reset SerialCommand navigation option
@@ -1136,7 +1576,27 @@ int loopOptions(
             }
             if (chosen >= options.size() || !options[chosen].enabled) continue;
             Serial.println("Selected: " + String(options[chosen].label));
+#ifdef ULTRA_ROUNDED_UI
+            // A callback may replace the options vector that owns the function object.
+            // Keep it alive until it returns, and restore the normal input map first.
+            ultraHideMenu();
+            auto operation = options[chosen].operation;
+            if (itemList) {
+                inputLock();
+                ultraSwipeEnabled = false;
+                touchZoneOutsideFooterEnabled = prevTouchZoneOutsideFooterEnabled;
+                touchPoint.Clear();
+                inputUnlock();
+            }
+            index = chosen;
+            if (operation) {
+                // The selected callback is a session until it opens a menu itself.
+                UltraFrameScope toolFrame(true, options[chosen].label.c_str());
+                operation();
+            }
+#else
             options[chosen].operation();
+#endif
             break;
         }
         // interpreter_start -> running the interpreter
@@ -1151,6 +1611,11 @@ int loopOptions(
     s_subScrollRow = -1;
     s_subHideSelection = false;
 #endif
+#ifdef ULTRA_ROUNDED_UI
+    if(index<0 && !ultraStopping())ultraChildBack=ultraDepth>1;
+    ultraHideMenu();
+    if (itemList) ultraSwipeEnabled = false;
+#endif
     touchZoneOutsideFooterEnabled = prevTouchZoneOutsideFooterEnabled;
     return index;
 }
@@ -1161,6 +1626,16 @@ int loopOptions(
 ** Dependencia: prog_handler =>>    0 - Flash, 1 - LittleFS
 ***************************************************************************************/
 void progressHandler(int progress, size_t total, const String &message) {
+#ifdef ULTRA_ROUNDED_UI
+    if(!total)return;
+    GuitionCanvasGuard frame;
+    const int track=tftWidth-104;
+    int filled=int(uint64_t(track)*min(size_t(max(progress,0)),total)/total);
+    tft.fillRoundRect(52,tftHeight-47,track,12,6,tileDark);
+    if(filled>0)tft.fillRoundRect(52,tftHeight-47,filled,12,6,tileMint);
+    if(progress==0)displayRedStripe(message,TFT_WHITE,tileMint);
+    return;
+#endif
     int barHeight = LH * FP + 5;
     int barY = tftHeight - barHeight - BORDER_PAD_Y;
     int barWidth = map(progress, 0, total, 0, tftWidth - 4 * BORDER_PAD_X);
@@ -1412,6 +1887,9 @@ Opt_Coord drawOptions(
 ** Description:   draw a modern styled submenu list.
 ***************************************************************************************/
 void drawSubmenu(int index, std::vector<Option> &options, const char *title, bool partial) {
+#ifdef ULTRA_ROUNDED_UI
+    ultraDrawSubmenu(index, options, title, partial);
+#else
     // partial = true: only repaint the selected item (used to animate the marquee without flicker).
 #if defined(HAS_TOUCH)
     // The close button covers the battery. Redrawing the battery on every refresh would paint over it,
@@ -1456,9 +1934,9 @@ void drawSubmenu(int index, std::vector<Option> &options, const char *title, boo
     const int noBorderBottom = tftHeight - 5; // keep a gap above the footer buttons
 #else
     const int noBorderBottom = tftHeight - BORDER_OFFSET_FROM_SCREEN_EDGE;
-#endif
     const int contentBottom =
         hasBorder ? tftHeight - BORDER_OFFSET_BOTTOM - (itemMargin - BORDER_OFFSET_FROM_SCREEN_EDGE) : noBorderBottom;
+#endif
     const int contentH = contentBottom - contentTop;
 
     // Always show at least 3 items
@@ -1714,6 +2192,7 @@ void drawSubmenu(int index, std::vector<Option> &options, const char *title, boo
         s_submenuChromeDrawn = true;
     }
 #endif
+#endif
 }
 
 void drawStatusBar(bool showBattery) {
@@ -1731,6 +2210,25 @@ void drawStatusBar(bool showBattery) {
     }
     return;
 #endif
+#ifdef ULTRA_ROUNDED_UI
+    const int left = UltraUI::statusInset;
+    const int right = tftWidth - left;
+    const int textY = 16;
+    tft.fillRect(left, 9, right - left - (showBattery ? 0 : CLOSE_BTN_W), 22, bruceConfig.bgColor);
+    setTftDisplay(left, textY, 0xa598, FP, bruceConfig.bgColor);
+    if (clock_set) {
+        updateTimeStr(ultraLocal(_rtc.getTimeStruct()));
+        tft.print(String(timeStr).substring(0, 5));
+    } else tft.print("BRUCE");
+    if (showBattery) {
+        const int bat = getBattery();
+        if (bat > 0) {
+            if (bat < 16) tft.setTextColor(TFT_RED, bruceConfig.bgColor);
+            tft.drawRightString(isCharging() ? String("CHG") : String(bat) + "%", right, textY, 1);
+            tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+        }
+    }
+#else
     if (showBattery) {
         uint8_t bat = getBattery();
         if (bat > 0) drawBatteryStatus(bat);
@@ -1768,6 +2266,7 @@ void drawStatusBar(bool showBattery) {
         tft.print("BRUCE " + String(BRUCE_VERSION));
     }
 
+#endif
     int iconCount = 0;
     bool showSD = sdcardMounted;
     bool showGPS = gpsConnected;
@@ -1791,10 +2290,17 @@ void drawStatusBar(bool showBattery) {
         // only their position within the status bar is kept relative.
         const int IW = 16;
         const int IH = 16;
+#ifdef ULTRA_ROUNDED_UI
+        const int GAP = 3;
+        int totalW = iconCount * IW + (iconCount - 1) * GAP;
+        int sx = (tftWidth + 12 - totalW) / 2;
+        int iy = 12;
+#else
         const int GAP = 6;
         int totalW = iconCount * IW + (iconCount - 1) * GAP;
         int sx = (tftWidth - totalW) / 2;
         int iy = BORDER_OFFSET_FROM_SCREEN_EDGE + 2;
+#endif
         int idx = 0;
 
         if (showSD) {
@@ -1850,6 +2356,9 @@ void drawMainBorder(bool clear) {
 
 #if defined(HAS_TOUCH)
     TouchFooter();
+#ifdef ULTRA_ROUNDED_UI
+    setTftDisplay(36,68,TFT_WHITE,FP,bruceConfig.bgColor);
+#endif
 #endif
 }
 
@@ -1859,6 +2368,13 @@ void drawMainBorderWithTitle(const String &title, bool clear) {
 }
 
 void printTitle(const String &title) {
+#ifdef ULTRA_ROUNDED_UI
+    GuitionCanvasGuard frame;
+    tft.fillRect(48,34,tftWidth-96,29,bruceConfig.bgColor);
+    ultraText(title,tftWidth/2,48,tftWidth-116,tileMint,bruceConfig.bgColor);
+    setTftDisplay(36,68,TFT_WHITE,FP,bruceConfig.bgColor);
+    return;
+#endif
     String t = title;
     t.toUpperCase();
     tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
@@ -1877,6 +2393,12 @@ void printTitle(const String &title) {
 }
 
 void printSubtitle(const String &subtitle, bool withLine) {
+#ifdef ULTRA_ROUNDED_UI
+    ultraText(subtitle,tftWidth/2,80,tftWidth-84,TFT_WHITE,bruceConfig.bgColor);
+    if(withLine) tft.drawFastHLine(44,96,tftWidth-88,tileGreen);
+    setTftDisplay(36,withLine?103:95,TFT_WHITE,FP,bruceConfig.bgColor);
+    return;
+#endif
     int16_t cursorX = (tftWidth - (subtitle.length() * FP * LW)) / 2;
     tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
     tft.setTextSize(FP);
@@ -1894,11 +2416,21 @@ void printSubtitle(const String &subtitle, bool withLine) {
 }
 
 void printFootnote(const String &text) {
+#ifdef ULTRA_ROUNDED_UI
+    tft.fillRoundRect(52,tftHeight-44,tftWidth-104,32,14,tileDark);
+    ultraText(text,tftWidth/2,tftHeight-28,tftWidth-124,TFT_WHITE,tileDark);
+    return;
+#endif
     tft.setTextSize(FP);
     tft.drawRightString(text, tftWidth - BORDER_PAD_X, tftHeight - BORDER_PAD_X - FP * LH, SMOOTH_FONT);
 }
 
 void printCenterFootnote(const String &text) {
+#ifdef ULTRA_ROUNDED_UI
+    tft.fillRoundRect(52,tftHeight-44,tftWidth-104,32,14,tileDark);
+    ultraText(text,tftWidth/2,tftHeight-28,tftWidth-124,TFT_WHITE,tileDark);
+    return;
+#endif
     tft.fillRect(
         BORDER_PAD_X,
         tftHeight - BORDER_PAD_X - FP * LH,

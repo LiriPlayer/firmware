@@ -1,9 +1,21 @@
 #include "scrollableTextArea.h"
 #define _scrollBuffer tft
+#if __has_include(<ultra_ui.h>)
+#define WATCH_AREA
+#include <ultra_ui.h>
+extern volatile bool ultraSwipeEnabled;
+extern void ultraText(const String &,int,int,int,uint16_t,uint16_t);
+#endif
 ScrollableTextArea::ScrollableTextArea(const String &title)
     : firstVisibleLine{0}, _redraw{true}, _title(title), _fontSize(FP), _startX(BORDER_PAD_X),
       _startY(BORDER_PAD_Y), _width(tftWidth - 2 * BORDER_PAD_X),
       _height(tftHeight - BORDER_OFFSET_BOTTOM - BORDER_PAD_X - BORDER_PAD_Y) {
+#ifdef WATCH_AREA
+    _indentWrappedLines=false;
+    _startX=44;
+    _width=tftWidth-88;
+    _startY=44;
+#endif
     drawMainBorder();
 
     if (!_title.isEmpty()) {
@@ -12,6 +24,11 @@ ScrollableTextArea::ScrollableTextArea(const String &title)
         _height -= (_startY - BORDER_PAD_Y);
     }
 
+#ifdef WATCH_AREA
+    _startY+=6;
+    _height=tftHeight-_startY-35;
+    tft.fillRoundRect(28,_startY-6,tftWidth-56,_height+12,18,0x10e5);
+#endif
     setup();
 }
 
@@ -36,7 +53,13 @@ void ScrollableTextArea::setup() {
 
     _maxCharactersPerLine = floor(_width / _scrollBuffer.textWidth("w", _fontSize));
     _pixelsPerLine = _scrollBuffer.fontHeight() + 2;
+#ifdef WATCH_AREA
+    if(_startX==44 && _width==tftWidth-88) _pixelsPerLine=23;
+    _maxCharactersPerLine=max(2,int(_width/(LW*max(1,int(_fontSize)))));
+    _maxVisibleLines=max(1,int(_height/_pixelsPerLine));
+#else
     _maxVisibleLines = floor(_height / _pixelsPerLine);
+#endif
 }
 
 void ScrollableTextArea::scrollUp() {
@@ -47,17 +70,22 @@ void ScrollableTextArea::scrollUp() {
 }
 
 void ScrollableTextArea::scrollDown() {
+#ifdef WATCH_AREA
+    if (firstVisibleLine + _maxVisibleLines < linesBuffer.size()) {
+#else
     if (firstVisibleLine + _maxVisibleLines <= linesBuffer.size()) {
         if (firstVisibleLine == 0) firstVisibleLine++;
+#endif
         firstVisibleLine++;
         _redraw = true;
     }
 }
 
 void ScrollableTextArea::scrollToLine(size_t lineNumber) {
+    _redraw=true;
     if (linesBuffer.empty()) return; // Ensure there's content to scroll
 
-    if (lineNumber > linesBuffer.size() - _maxVisibleLines) {
+    if (linesBuffer.size() <= _maxVisibleLines || lineNumber > linesBuffer.size() - _maxVisibleLines) {
         firstVisibleLine =
             (linesBuffer.size() > _maxVisibleLines) ? linesBuffer.size() - _maxVisibleLines : 0;
     } else {
@@ -66,7 +94,7 @@ void ScrollableTextArea::scrollToLine(size_t lineNumber) {
 }
 
 String ScrollableTextArea::getLine(size_t lineNumber) {
-    return linesBuffer[(lineNumber >= linesBuffer.size()) ? linesBuffer.size() : lineNumber];
+    return lineNumber < linesBuffer.size() ? linesBuffer[lineNumber] : String("");
 }
 
 size_t ScrollableTextArea::getMaxLines() { return linesBuffer.size(); }
@@ -78,10 +106,28 @@ void ScrollableTextArea::show(bool force) {
         update();
         yield();
     }
+#ifdef WATCH_AREA
+    const bool oldSwipe=ultraSwipeEnabled;
+    ultraSwipeEnabled=true;
+    while (!check(SelPress) && !check(EscPress) && !returnToMenu) {
+        if(check(NextPagePress)) scrollToLine(firstVisibleLine+_maxVisibleLines);
+        if(check(PrevPagePress)) scrollToLine(firstVisibleLine>_maxVisibleLines?firstVisibleLine-_maxVisibleLines:0);
+        if(touchPoint.pressed) {
+            const int x=touchPoint.x, y=touchPoint.y;
+            touchPoint.Clear();
+            if(y>=tftHeight && x>=UltraUI::footerEdge(tftWidth,1) && x<UltraUI::footerEdge(tftWidth,2)) break;
+            if(x<tftWidth/2) scrollUp(); else scrollDown();
+        }
+        update();
+        vTaskDelay(pdMS_TO_TICKS(12));
+    }
+    ultraSwipeEnabled=oldSwipe;
+#else
     while (!check(SelPress)) {
         update();
         yield();
     }
+#endif
 }
 
 uint32_t ScrollableTextArea::getMaxVisibleTextLength() { return _maxVisibleLines * _maxCharactersPerLine; }
@@ -182,6 +228,34 @@ void ScrollableTextArea::addLine(const String &text) {
 void ScrollableTextArea::draw(bool force) {
     if (!_redraw && !force) return;
 
+#ifdef WATCH_AREA
+    {
+        GuitionCanvasGuard frame;
+        const bool panel=_startX==44 && _width==tftWidth-88;
+        const uint16_t bg=panel?0x10e5:bruceConfig.bgColor;
+        const auto size=tft.getTextSize();
+        const auto datum=tft.getTextDatum();
+        tft.setTextDatum(TL_DATUM);
+        tft.setTextSize(_fontSize);
+        tft.fillRect(_startX,_startY,_width,_height,bg);
+        lastVisibleLine=firstVisibleLine;
+        for(size_t j=0;j<_maxVisibleLines && lastVisibleLine<linesBuffer.size();j++) {
+            const String &s=linesBuffer[lastVisibleLine++];
+            tft.setTextColor(panel?(s.startsWith("[") ? 0x7739 : TFT_WHITE):bruceConfig.priColor,bg);
+            tft.drawString(s,_startX,_startY+j*_pixelsPerLine);
+        }
+        if(panel && linesBuffer.size()>_maxVisibleLines) {
+            int h=max(12,int(_height*_maxVisibleLines/linesBuffer.size()));
+            int y=_startY+int((_height-h)*firstVisibleLine/(linesBuffer.size()-_maxVisibleLines));
+            tft.fillRect(tftWidth-40,_startY,4,_height,0x1145);
+            tft.fillRoundRect(tftWidth-40,y,4,h,2,0x7739);
+        }
+        tft.setTextDatum(datum);
+        tft.setTextSize(size);
+        _redraw=false;
+        return;
+    }
+#endif
     // Paint opaque rows instead of blanking the whole view before
     // every scroll. Idle views are drawn once, including show(true) callers.
     _scrollBuffer.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);

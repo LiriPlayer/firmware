@@ -32,7 +32,9 @@ StartupApp::StartupApp() {
     _startupApps["PN532 BLE"] = []() { Pn532ble(); };
     _startupApps["PN532 UART"] = []() { PN532KillerTools(); };
 #endif
+#if !__has_include(<ultra_ui.h>)
     _startupApps["Clock"] = []() { runClockLoop(); };
+#endif
     _startupApps["Custom SubGHz"] = []() { sendCustomRF(); };
 #if defined(SOC_USB_OTG_SUPPORTED)
     _startupApps["Mass Storage"] = []() { MassStorage(); };

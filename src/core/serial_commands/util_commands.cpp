@@ -1,4 +1,5 @@
 #include "util_commands.h"
+#include <esp_heap_caps.h>
 #include "core/bus_HAL.h"
 #include "core/main_menu.h"
 #include "core/sd_functions.h"
@@ -8,6 +9,10 @@
 #include "hal/power/gauge.h"
 #include "modules/badusb_ble/ducky_typer.h"
 #include <globals.h>
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_menu_state.h"
+#include "core/ultra_time.h"
+#endif
 
 uint32_t batteryCallback(cmd *c) {
     int percent = getBattery();
@@ -47,6 +52,10 @@ uint32_t dateCallback(cmd *c) {
     serialDevice->println(rtc.getDateTime());
     // serialDevice->println(rtc.getTime("%A, %B %d %Y %H:%M:%S"));
 #else
+#if __has_include(<ultra_ui.h>)
+    auto now=ultraLocal(_rtc.getTimeStruct());
+    serialDevice->printf("%02d %02d %04d %02d:%02d:%02d\n",now.tm_mon+1,now.tm_mday,now.tm_year+1900,now.tm_hour,now.tm_min,now.tm_sec);
+#else
     _rtc.begin();
     _rtc.GetTime(&_time);
     _rtc.GetDate(&_date);
@@ -63,6 +72,7 @@ uint32_t dateCallback(cmd *c) {
         _time.Seconds
     );
     serialDevice->println(stimeStr);
+#endif
 #endif
 
     return true;
@@ -231,6 +241,12 @@ uint32_t helpCallback(cmd *c) {
 }
 
 void optionsList() {
+#if __has_include(<ultra_ui.h>)
+    auto view=ultraSnapshot();
+    Serial.println("\nActual Menu: "+view.title);
+    for(int i=0;i<int(view.labels.size());++i)
+        Serial.println(String(i==view.active?">":" ")+String(i)+" - "+view.labels[i]);
+#else
     int i = 0;
     Serial.println("\nActual Menu: " + menuOptionLabel);
     Serial.println("Options available: ");
@@ -239,6 +255,7 @@ void optionsList() {
         Serial.println(txt);
         i++;
     }
+#endif
 }
 
 uint32_t navCallback(cmd *c) {
@@ -258,6 +275,60 @@ uint32_t navCallback(cmd *c) {
     nav.trim();
 
     // Here send press response only to USB serial to avoid problems with BLE app
+#if __has_include(<ultra_ui.h>)
+    extern bool ultraBack();
+    if(nav=="esc" && ultraBack()) return true;
+    if(ultraOverlayBusy() && (nav=="nextpage" || nav=="prevpage")){
+        extern int ultraLayer();
+        extern bool ultraMenuGesture(uint32_t,int,int,int,int);
+        return ultraMenuGesture(ultraToolInstance(),ultraLayer(),0,0,nav=="nextpage"?1:-1);
+    }
+    if(nav=="home"){
+        ultraRequestHome();   // never a stop (Build 13)
+        return true;
+    }
+    if(nav=="toggle"){        // same as POWER (upper) short: face <-> tool
+        ultraToggleHome();
+        return true;
+    }
+    if(nav=="stop"){           // same as BOOT held 2 s
+        if(!ultraRequestStop(ultraToolInstance())) Serial.println("[Session] nothing to stop");
+        return true;
+    }
+    if(nav=="open"){           // same as a tap on the session pill
+        ultraOverlayOpen();
+        return true;
+    }
+    if(nav=="hangtest"){       // test only: running Timer ignores Esc until restart
+        ultraHangTest=true;
+        Serial.println("[Session] hangtest on");
+        return true;
+    }
+    if(nav=="session"){
+        ultraSessionInfo();
+        return true;
+    }
+    // 13f USB guard test: "nav txtest" (starts in 3 s, close COM6 meanwhile),
+    // "nav txresult", "nav txguard" (on) / "nav txstock" (stock 100 ms wait).
+    if(nav=="txtest"){ ultraSerialTest(dur>1?dur:3); return true; }
+    if(nav=="txresult"){ ultraSerialReport(); return true; }
+    if(nav=="txguard"){ ultraSerialGuard(true); return true; }
+    if(nav=="txstock"){ ultraSerialGuard(false); return true; }
+    if(nav.startsWith("touch:")){ // test: "nav touch:x,y ms" = finger at x,y for ms
+        extern volatile int ultraFakeTouchX, ultraFakeTouchY;
+        extern volatile uint32_t ultraFakeTouchUntil;
+        const int comma=nav.indexOf(',');
+        if(comma<0){ Serial.println("[Touch] use nav touch:x,y ms"); return true; }
+        ultraFakeTouchX=nav.substring(6,comma).toInt();
+        ultraFakeTouchY=nav.substring(comma+1).toInt();
+        ultraFakeTouchUntil=(millis()+(uint32_t)max(30,min(10000,dur)))|1u;
+        Serial.printf("[Touch] %d,%d for %d ms\n",(int)ultraFakeTouchX,(int)ultraFakeTouchY,max(30,min(10000,dur)));
+        return true;
+    }
+#endif
+#if __has_include(<ultra_ui.h>)
+    if(ultraOverlayBusy()) return true; // never pass through to a covered app
+#endif
     if (nav == "next") {
         Serial.println("Next Pressed");
         var = &NextPress;
@@ -313,6 +384,11 @@ uint32_t optionsCallback(cmd *c) {
     // int opt = arg.getValue().startsWith("-") ? -1 : arg.getValue().toInt();
     int opt = arg.getValue().toInt();
 
+#if __has_include(<ultra_ui.h>)
+    String label;
+    if(ultraChoose(opt,label))serialDevice->printf("Selected option %d: %s\n",opt,label.c_str());
+    else optionsList();
+#else
     if (opt >= 0 && opt < options.size()) {
         // wakeUpScreen(); // Do not wakeup screen if it is dimmed and using Remote control
         forceMenuOption = opt;
@@ -324,6 +400,7 @@ uint32_t optionsCallback(cmd *c) {
     } else if (options.size() > 0) {
         optionsList();
     } else serialDevice->println("No options Available");
+#endif
     return true;
 }
 uint32_t optionsJsonCallback(cmd *c) {
@@ -347,7 +424,15 @@ uint32_t displayCallback(cmd *c) {
         if (tft.getLogging()) serialDevice->println("Display: Logging tft is ACTIVATED");
         else serialDevice->println("Display: Logging tft is DEACTIVATED");
     } else if (opt == "dump") {
-        uint8_t binData[MAX_LOG_ENTRIES * MAX_LOG_SIZE];
+        // eigen: was 32 KB on the 8 KB serial task stack; a static buffer would cost 32 KB internal RAM
+        // forever (BLE/WiFi need it) -> allocate in PSRAM only while dumping
+        const size_t binCap = MAX_LOG_ENTRIES * MAX_LOG_SIZE;
+        uint8_t *binData = (uint8_t *)heap_caps_malloc(binCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!binData) binData = (uint8_t *)malloc(binCap);
+        if (!binData) {
+            serialDevice->println("Display: not enough memory for dump");
+            return false;
+        }
         size_t binSize = 0;
         tft.getBinLog(binData, binSize);
 
@@ -357,6 +442,7 @@ uint32_t displayCallback(cmd *c) {
             // if (i % 16 == 0) serialDevice->printf("\n%04X: ", i);
             serialDevice->printf("%02X ", binData[i]);
         }
+        free(binData);
         serialDevice->println("\n[End of Dump]");
     } else if (opt == "info") {
         serialDevice->println(

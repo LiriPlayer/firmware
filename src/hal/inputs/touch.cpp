@@ -214,9 +214,15 @@ bool hal_touch_init(const DeviceTouch &cfg, uint8_t i2c_addr, bool xpt_shared_sp
 bool hal_touch_read(const DeviceTouch &cfg, BruceTouchPoint &out) {
 #if defined(TOUCH_CTRL_XPT2046) || defined(TOUCH_CTRL_GT911) || defined(TOUCH_CTRL_CST8XX) ||                \
     defined(TOUCH_CTRL_FT6X36) || defined(TOUCH_CTRL_GT9895) || defined(TOUCH_CTRL_HI8561)
+#if __has_include(<ultra_ui.h>)
+    // A preview may differ from the persisted setting until confirmed.
+    const uint8_t r = tft.getRotation() & 3;
+    const int16_t screenW = tft.width(), screenH = tft.height();
+#else
     uint8_t r = bruceConfigPins.rotation & 0x03;
     int16_t screenW, screenH;
     panelSize(screenW, screenH);
+#endif
 #endif
 
     // XPT2046/FT6X36 give a raw, unrotated point -- the mirror/swap math
@@ -257,6 +263,8 @@ bool hal_touch_read(const DeviceTouch &cfg, BruceTouchPoint &out) {
         // clamping (see DeviceTouch.raw_width/raw_height).
         if (cfg.raw_width != 0 && cfg.raw_height != 0) touch.setTargetResolution(screenW, screenH);
         else touch.setMaxCoordinates(screenW, screenH);
+#elif __has_include(<ultra_ui.h>)
+        touch.setMaxCoordinates(screenW - 1, screenH - 1);
 #else
         touch.setMaxCoordinates(screenW, screenH);
 #endif

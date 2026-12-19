@@ -2514,6 +2514,7 @@ void PresenterMode(HIDInterface *&hid, bool ble) {
 
     if (!hid->isConnected()) {
         displayWarning("Canceled", true);
+        if (ble) safeCleanupDuckyBLE(hid); // eigen: else BLE keeps advertising and holds RAM
         returnToMenu = true;
         return;
     }

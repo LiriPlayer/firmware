@@ -11,6 +11,11 @@
 #include "core/mykeyboard.h"
 #include "core/sd_functions.h"
 #include "current_year.h"
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_menu_state.h"
+#include "core/ultra_activity.h"
+#define ULTRA_SESSION 1
+#endif
 
 #define MAX_WAIT 5000
 
@@ -33,6 +38,9 @@ void GPSTracker::setup() {
     display_banner();
     padprintln("Initializing...");
 
+#ifdef ULTRA_SESSION
+    RunningActivity live(Activity::Tracker);
+#endif
     if (!begin_gps()) return;
 
     return loop();
@@ -41,6 +49,7 @@ void GPSTracker::setup() {
 bool GPSTracker::begin_gps() {
     releasePins();
     pinMode(bruceConfigPins.gps_bus.rx, INPUT);
+    GPSserial.setRxBufferSize(4096); // eigen: default buffer overflows while UI waits
     GPSserial.begin(
         bruceConfigPins.gpsBaudrate, SERIAL_8N1, bruceConfigPins.gps_bus.rx, bruceConfigPins.gps_bus.tx
     );
@@ -53,6 +62,9 @@ bool GPSTracker::begin_gps() {
             return false;
         }
         displayTextLine("Waiting GPS: " + String(count) + "s");
+#ifdef ULTRA_SESSION
+        ultraToolStatus("warte auf Daten");
+#endif
         count++;
         vTaskDelay(1000 / portTICK_PERIOD_MS);
     }
@@ -74,6 +86,14 @@ void GPSTracker::loop() {
     returnToMenu = false;
     while (1) {
         display_banner();
+#ifdef ULTRA_SESSION
+        {
+            char st[32];
+            if (gpsCoordCount > 0) snprintf(st, sizeof(st), "%d Pkt %d Sat", gpsCoordCount, (int)gps.satellites.value());
+            else snprintf(st, sizeof(st), "Suche %d Sat", (int)gps.satellites.value());
+            ultraToolStatus(st);
+        }
+#endif
 
         if (check(EscPress) || returnToMenu) return end();
 

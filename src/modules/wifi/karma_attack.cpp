@@ -624,8 +624,10 @@ static bool ensureKarmaState() {
 
 static KarmaRuntimeState &state() {
     if (!ensureKarmaState()) {
-        Serial.println("[KARMA] Failed to allocate runtime state");
-        while (true) delay(1000);
+        // Callers need a reference; a frozen watch is worse than a clean reboot.
+        Serial.println("[KARMA] Failed to allocate runtime state -> restart");
+        delay(100);
+        ESP.restart();
     }
     return *gKarmaState;
 }

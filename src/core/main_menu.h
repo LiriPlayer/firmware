@@ -27,16 +27,20 @@ public:
     ConfigMenu configMenu;
     FileMenu fileMenu;
     GpsMenu gpsMenu;
+#if !__has_include(<ultra_ui.h>)
     IRMenu irMenu;
     NRF24Menu nrf24Menu;
+    RFMenu rfMenu;
+#endif
     OthersMenu othersMenu;
     RFIDMenu rfidMenu;
-    RFMenu rfMenu;
     WifiMenu wifiMenu;
 #if !defined(LITE_VERSION)
     ConnectMenu connectMenu;
+#if !__has_include(<ultra_ui.h>)
     EthernetMenu ethernetMenu;
     FMMenu fmMenu;
+#endif
     LoRaMenu loraMenu;
     ScriptsMenu scriptsMenu;
     WireToolsMenu wireToolsMenu;

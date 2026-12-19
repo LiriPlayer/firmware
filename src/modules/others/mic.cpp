@@ -1,4 +1,8 @@
 #include "mic.h"
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_activity.h"
+#include "core/ultra_menu_state.h"
+#endif
 #if defined(HAS_MICROPHONE)
 #include "core/mykeyboard.h"
 #include "core/powerSave.h"
@@ -229,6 +233,9 @@ void mic_test_one_task() {
         return;
     }
 
+#if __has_include(<ultra_ui.h>)
+    RunningActivity live(Activity::Spectrum);
+#endif
     // Border around the spectrogram
     tft.drawRect(displayX - 2, displayY - 2, displayWidth + 4, displayHeight + 4, bruceConfig.priColor);
 
@@ -822,7 +829,11 @@ void mic_record_app() {
 
         // ===== CALLBACK DURING RECORDING =====
         auto onRecordingLoop = [&]() -> bool {
+#if __has_include(<ultra_ui.h>)
+            if(ultraStopping()) return false;
+#else
             InputHandler();
+#endif
             if (check(SelPress)) return false;
 
             if (!stealth_enabled) {
@@ -875,8 +886,14 @@ void mic_record_app() {
             return true;
         };
 
-        bool success =
-            mic_record_wav_to_path(fs, String(filename), max_ms, &out_bytes, gain_value, onRecordingLoop);
+        bool success;
+        {
+#if __has_include(<ultra_ui.h>)
+            RunningActivity live(stealth_enabled?Activity::None:Activity::Recording);
+            if(!stealth_enabled) ultraToolStatus("Aufnahme");
+#endif
+            success=mic_record_wav_to_path(fs, String(filename), max_ms, &out_bytes, gain_value, onRecordingLoop);
+        }
 
         if (success) {
             Serial.print("Recording saved: ");

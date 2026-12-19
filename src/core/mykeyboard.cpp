@@ -1,4 +1,8 @@
 #include "mykeyboard.h"
+#if __has_include(<ultra_ui.h>)
+#include <ultra_ui.h>
+#define ULTRA_ROUNDED_UI 1
+#endif
 #include "core/epaper.h"
 #include "core/utils.h"
 #include "core/wifi/webInterface.h"
@@ -365,6 +369,7 @@ bool handleDelete(String &current_text, int &cursor_x, int &cursor_y) {
 
     // remove from string
     current_text.remove(current_text.length() - 1);
+#ifndef ULTRA_ROUNDED_UI
     // delete from screen:
     int fontSize = FM;
     if (current_text.length() > max_FP_size) {
@@ -378,6 +383,7 @@ bool handleDelete(String &current_text, int &cursor_x, int &cursor_y) {
     tft.setCursor(cursor_x - fontSize * LW, cursor_y);
     cursor_x = tft.getCursorX();
     cursor_y = tft.getCursorY();
+#endif
     return true;
 }
 
@@ -388,6 +394,7 @@ bool handleCharacterAdd(
     if (current_text.length() >= max_size) return false;
 
     current_text += character;
+#ifndef ULTRA_ROUNDED_UI
     if (current_text.length() != (max_FP_size + 1)) {
         if (mask_input) {
             tft.print("*");
@@ -397,6 +404,7 @@ bool handleCharacterAdd(
     }
     cursor_x = tft.getCursorX();
     cursor_y = tft.getCursorY();
+#endif
     return true;
 }
 
@@ -515,6 +523,27 @@ String generalKeyboard(
     // so these do not change
     /*---------------------------------------------------------------------------------------*/
 
+#ifdef ULTRA_ROUNDED_UI
+    const bool password_toggle = mask_input;
+    const int buttons_number = password_button + int(password_toggle);
+    const int controlsY = 40, KBLH = 34;
+    const int textbox_y = 80, textbox_text_y = 90;
+    const int keyboard_start_y = 132;
+    const int key_height = (tftHeight - UltraUI::bottomGap - keyboard_start_y) / KeyboardHeight;
+    const int controlsWidth = tftWidth - 2 * UltraUI::titleInset;
+    const int baseWidth = (controlsWidth - (password_toggle ? 56 : 0)) / password_button;
+    int btns_layout[6 + HAS_1_BUTTON][2];
+    for (int i = 0; i < buttons_number; i++) {
+        btns_layout[i][0] = UltraUI::titleInset + i * baseWidth;
+        btns_layout[i][1] = i == buttons_number - 1 ? controlsWidth - i * baseWidth : baseWidth;
+    }
+    UltraUI::KeyPreview preview;
+    int lastLit = -1;
+    // Only the watch draws the transient glyph and highlight. Passing them to
+    // tft_logger would expose masked input in the USB and WebUI display logs.
+    auto &panel = static_cast<BRUCE_TFT_DRIVER &>(tft);
+    bool gridDirty = true;
+#else
     const int PAD = FP + 1;
     const int KBLH = (BORDER_OFFSET_FROM_SCREEN_EDGE + 1) + LH * FM;
     const int counter_height = LH * FP;
@@ -551,6 +580,7 @@ String generalKeyboard(
     const int text_offset_x = key_width / 2 - LW * FM / 2;
     const int text_offset_y = key_height / 2 - LH * FM / 2;
 
+#endif
 #if defined(HAS_TOUCH) // filling touch box list
     // Calculate actual box count
     const int keyboard_boxes = KeyboardHeight * KeyboardWidth;
@@ -565,9 +595,17 @@ String generalKeyboard(
             box_list[k].key = keys[j][i][0];
             box_list[k].key_sh = keys[j][i][1];
             box_list[k].color = ~bruceConfig.bgColor;
+#ifdef ULTRA_ROUNDED_UI
+            const int pad = j == KeyboardHeight - 1 ? UltraUI::listInset : 5;
+            const int span = tftWidth - 2 * pad;
+            box_list[k].x = pad + i * span / KeyboardWidth;
+            box_list[k].w = pad + (i + 1) * span / KeyboardWidth - box_list[k].x;
+            box_list[k].y = j * key_height + keyboard_start_y;
+#else
             box_list[k].x = i * key_width;
             box_list[k].y = j * key_height + keyboard_start_y;
             box_list[k].w = key_width;
+#endif
             box_list[k].h = key_height;
             k++;
         }
@@ -579,9 +617,15 @@ String generalKeyboard(
         box_list[k].key_sh = ' ';
         box_list[k].color = ~bruceConfig.bgColor;
         box_list[k].x = btns_layout[i][0];
+#ifdef ULTRA_ROUNDED_UI
+        box_list[k].y = controlsY;
+        box_list[k].w = btns_layout[i][1];
+        box_list[k].h = KBLH;
+#else
         box_list[k].y = 0;
         box_list[k].w = btns_layout[i][1];
         box_list[k].h = KBLH + 2;
+#endif
         k++;
     }
 
@@ -596,9 +640,96 @@ String generalKeyboard(
 
     // main loop
     while (1) {
+#ifdef ULTRA_ROUNDED_UI
+        if (y < -1 || y >= KeyboardHeight) y = -1;
+        if (x < 0 || x >= (y < 0 ? buttons_number : KeyboardWidth)) x = 0;
+        if (preview.expire(millis())) redraw = true;
+#endif
         if (redraw) {
             String visible_text =
                 mask_input && !show_password ? repeatString(current_text.length(), "*") : current_text;
+#ifdef ULTRA_ROUNDED_UI
+            const auto bg = bruceConfig.bgColor;
+            const auto fg = getComplementaryColor2(bg);
+            const auto accent = bruceConfig.priColor;
+            tft.setTextDatum(TL_DATUM);
+            tft.setTextSize(FP);
+            tft.setTextColor(fg, bg);
+            const String count = String(current_text.length()) + "/" + String(max_size);
+            const int headerW = tftWidth - 2 * UltraUI::statusInset;
+            tft.fillRect(UltraUI::statusInset, 12, headerW, 18, bg);
+            const int titleW = headerW - (int(count.length()) + 1) * LW * FP;
+            const int titleSize = int(textbox_title.length()) * LW * FP <= titleW ? FP : 1;
+            tft.setTextSize(titleSize);
+            tft.drawString(textbox_title.substring(0, titleW / (LW * titleSize)),
+                           UltraUI::statusInset, 12 + (FP - titleSize) * LH / 2);
+            tft.setTextSize(FP);
+            tft.drawRightString(count, tftWidth - UltraUI::statusInset, 12, 1);
+            const char *labels[] = {"OK", caps ? "ab" : "A@", "<-", "_", "Ex",
+                                    direction ? "R/D" : "L/U", show_password ? "Hide" : "Show"};
+            for (int i = 0; i < buttons_number; i++) {
+                const auto &b = box_list[buttons_start_index + i];
+                const bool on = (x == i && y == -1) || (i == 1 && caps);
+                tft.fillRoundRect(b.x + 1, b.y, b.w - 2, b.h, 6, on ? accent : bg);
+                tft.drawRoundRect(b.x + 1, b.y, b.w - 2, b.h, 6, accent);
+                tft.setTextColor(on ? bg : fg);
+                tft.drawCentreString(labels[i], b.x + b.w / 2, b.y + (b.h - LH * FP) / 2, 1);
+            }
+            // Keep the end of long input visible. Reserve a separate preview slot
+            // so a rapid second tap never lands under an overlay.
+            const int fieldW = tftWidth - 94;
+            const int size = int(visible_text.length()) * LW * FM <= fieldW - 12 ? FM : FP;
+            const int capacity = (fieldW - 12) / (LW * size);
+            const int from = max(0, int(visible_text.length()) - capacity);
+            tft.fillRect(16, textbox_y, fieldW, 46, bg);
+            tft.drawRoundRect(16, textbox_y, fieldW, 46, 7, accent);
+            tft.setTextSize(size);
+            tft.setTextColor(fg);
+            tft.drawString(visible_text.substring(from), 22, textbox_y + (46 - LH * size) / 2);
+            const int px = tftWidth - 72;
+            tft.fillRect(px, textbox_y, 56, 46, bg);
+            if (preview.glyph) {
+                tft.fillRoundRect(px, textbox_y, 56, 46, 9, accent);
+                tft.setTextSize(5);
+                tft.setTextColor(bg);
+                panel.drawCentreString(String(preview.glyph), px + 28, textbox_y + 4, 1);
+            }
+            tft.setTextSize(FM);
+            // Restore the previous cell locally. The control row (including
+            // space) has already been repainted above. No delay between taps.
+            if (lastLit >= 0 && lastLit < keyboard_boxes && lastLit != preview.key) {
+                const auto &b = box_list[lastLit];
+                panel.fillRect(b.x, b.y, b.w, b.h, bg);
+                panel.setTextColor(fg);
+                panel.drawCentreString(String(caps ? b.key_sh : b.key), b.x + b.w / 2,
+                                       b.y + (b.h - LH * FM) / 2, 1);
+            }
+            for (int i = 0; i < keyboard_boxes; ++i) {
+                const int col = i / KeyboardHeight, row = i % KeyboardHeight;
+                const bool selected = col == x && row == y;
+                if (!gridDirty && last_caps == caps && !selected && !(col == old_x && row == old_y)) continue;
+                const auto &b = box_list[i];
+                tft.fillRect(b.x, b.y, b.w, b.h, selected ? fg : bg);
+                tft.setTextColor(selected ? bg : fg);
+                tft.drawCentreString(String(caps ? b.key_sh : b.key), b.x + b.w / 2,
+                                     b.y + (b.h - LH * FM) / 2, 1);
+            }
+            if (preview.key >= 0 && preview.key < box_count) {
+                const auto &b = box_list[preview.key];
+                const int font = preview.key < keyboard_boxes ? FM : FP;
+                const int cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+                const int w = min(54, b.w - 4), h = min(48, b.h - 4);
+                panel.fillRoundRect(cx - w / 2, cy - h / 2, w, h, 6, accent);
+                panel.drawRoundRect(cx - w / 2, cy - h / 2, w, h, 6, fg);
+                panel.setTextColor(bg);
+                panel.setTextSize(font);
+                panel.drawCentreString(String(preview.glyph), cx, cy - LH * font / 2, 1);
+                panel.setTextSize(FM);
+            }
+            lastLit = preview.key;
+            last_caps = caps;
+            gridDirty = false;
+#else
             // setup
             tft.setCursor(0, 0);
             tft.setTextColor(getComplementaryColor2(bruceConfig.bgColor), bruceConfig.bgColor);
@@ -840,6 +971,7 @@ String generalKeyboard(
                     if (x == j && y == i) { tft.setTextColor(~bruceConfig.bgColor, bruceConfig.bgColor); }
                 }
             }
+#endif
             // backup key coordinates
             old_x = x;
             old_y = y;
@@ -912,6 +1044,9 @@ String generalKeyboard(
                 y = -1;
 
                 bool touchHandled = false;
+#ifdef ULTRA_ROUNDED_UI
+                const auto previousLength = current_text.length();
+#endif
                 if (password_toggle &&
                     box_list[buttons_start_index + password_button].contain(touchPoint.x, touchPoint.y)) {
                     show_password = !show_password;
@@ -975,6 +1110,17 @@ String generalKeyboard(
                     }
                 }
 
+#ifdef ULTRA_ROUNDED_UI
+                if (current_text.length() > previousLength) {
+                    // No key in the grid matched when the space control was tapped.
+                    const int hit = k < keyboard_boxes ? k : buttons_start_index + 3;
+                    preview.show(current_text[current_text.length() - 1], hit, millis());
+                } else if (touchHandled) {
+                    preview.clear();
+                }
+                // Consume taps in the curved margins too, without activating a control.
+                if (!touchHandled) touchPoint.Clear();
+#endif
                 if (touchHandled) {
                     wakeUpScreen();
                     touchPoint.Clear();
@@ -1026,8 +1172,13 @@ String generalKeyboard(
             };
 
             if (check(EscPress)) {
+#ifdef ULTRA_ROUNDED_UI
+                current_text = "\x1B";
+                break;
+#else
                 direction = !direction;
                 redraw = true;
+#endif
             }
             if (check(SelPress)) {
                 selection_made = true;
@@ -1362,10 +1513,16 @@ String generalKeyboard(
         if (selection_made) { // if something was selected then handle it
             selection_made = false;
 
+            if (y < -1 || y >= KeyboardHeight || x < 0 ||
+                x >= (y < 0 ? buttons_number : KeyboardWidth)) continue;
             char selected_char = (y == -1) ? ' ' : keys[y][x][caps];
 
             if (selected_char == '\0') { continue; } // if we selected a key which have the value of
 
+#ifdef ULTRA_ROUNDED_UI
+            if (preview.key >= 0) redraw = true;
+            preview.clear();
+#endif
             if (password_toggle && y == -1 && x == password_button) {
                 show_password = !show_password;
                 redraw = true;

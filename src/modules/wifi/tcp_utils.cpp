@@ -72,6 +72,13 @@ void listenTcpPort() {
                         Serial.print(incomingData);
                     }
                     if (check(SelPress)) { inputMode = true; }
+                    // Allow leaving while a client stays connected
+                    if (check(EscPress)) {
+                        displayError("Exiting Listener");
+                        client.stop();
+                        server.stop();
+                        return;
+                    }
                 }
                 vTaskDelay(pdMS_TO_TICKS(1));
             }

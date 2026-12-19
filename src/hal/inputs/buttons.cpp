@@ -111,7 +111,7 @@ void hal_buttons_poll_1(const DeviceButtons &cfg) {
     static uint8_t drawn = 2;
     constexpr unsigned long kSelectPressMs = 550;
     constexpr unsigned long kBackPressMs = 1200;
-    constexpr unsigned long kDoublePressIntervalMs = 300;
+    constexpr unsigned long kDoublePressIntervalMs = 250; // eigen: 300 -> 250, Next feels quicker
 
     static unsigned long lastButtonReleaseTime = 0;
     static int clickCount = 0;
@@ -120,8 +120,11 @@ void hal_buttons_poll_1(const DeviceButtons &cfg) {
 
     if (pendingNextPress && millis() - pendingTime > kDoublePressIntervalMs) {
         NextPress = true;
+        AnyKeyPress = true; // eigen: else taskInputHandler clears NextPress before the UI sees it
         pendingNextPress = false;
     }
+
+    static bool wakePress = false; // eigen: the press that woke the screen does nothing else
 
     bool buttonDown = pressed(cfg.btn1, cfg.activeHigh);
 
@@ -131,8 +134,13 @@ void hal_buttons_poll_1(const DeviceButtons &cfg) {
         tm = millis();
         AnyKeyPress = true;
         LongPress = false;
-        if (wakeUpScreen()) return;
+        if (wakeUpScreen()) {
+            wakePress = true;
+            return;
+        }
     }
+
+    if (buttonDown && wakePress) return;
 
     if (buttonDown) {
         AnyKeyPress = true;
@@ -155,8 +163,15 @@ void hal_buttons_poll_1(const DeviceButtons &cfg) {
     if (buttonWasDown) {
         buttonWasDown = false;
         unsigned long heldMs = millis() - buttonDownAt;
-        tft.fillRect(tftWidth - 3, 0, 3, tftHeight, bruceConfig.bgColor);
-        tft.fillRect(0, tftHeight - 3, tftWidth, 3, bruceConfig.bgColor);
+        if (wakePress) {
+            wakePress = false;
+            LongPress = false;
+            return;
+        }
+        if (drawn < 2) { // eigen: only erase the hold bars if they were drawn
+            tft.fillRect(tftWidth - 3, 0, 3, tftHeight, bruceConfig.bgColor);
+            tft.fillRect(0, tftHeight - 3, tftWidth, 3, bruceConfig.bgColor);
+        }
         drawn = 2;
 
         if (millis() - lastButtonReleaseTime > kDoublePressIntervalMs) { clickCount = 0; }

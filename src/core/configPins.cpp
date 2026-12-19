@@ -1,6 +1,9 @@
 #include "configPins.h"
 #include "esp_mac.h"
 #include "sd_functions.h"
+#if __has_include(<ultra_ui.h>)
+#include "ultra_storage.h"
+#endif
 #include <globals.h>
 String getMacAddress() {
     uint8_t mac[6] = {0};
@@ -32,6 +35,11 @@ void BruceConfigPins::fromJson(JsonObject obj) {
 
     JsonObject root = obj[mac].as<JsonObject>();
 
+#if __has_include(<ultra_ui.h>)
+    // Older releases saved panel flips, not working quarter turns.
+    rotation = root["canvasRot"].as<int>() == 1 && root["rot"].is<int>()
+                   ? root["rot"].as<int>() : ROTATION;
+#else
     if (!root["rot"].isNull()) {
         rotation = root["rot"].as<int>();
     } else {
@@ -39,6 +47,7 @@ void BruceConfigPins::fromJson(JsonObject obj) {
         log_e("Fail");
     }
 
+#endif
     if (!root["bleName"].isNull()) {
         bleName = root["bleName"].as<String>();
     } else {
@@ -273,6 +282,9 @@ void BruceConfigPins::toJson(JsonObject obj) const {
     JsonObject root = obj[getMacAddress()].to<JsonObject>();
 
     root["rot"] = rotation;
+#if __has_include(<ultra_ui.h>)
+    root["canvasRot"] = 1;
+#endif
     root["irTx"] = irTx;
     root["irTxRepeats"] = irTxRepeats;
     root["irRx"] = irRx;
@@ -327,6 +339,10 @@ void BruceConfigPins::toJson(JsonObject obj) const {
 }
 
 void BruceConfigPins::loadFile(JsonDocument &jsonDoc, bool checkFS) {
+#if __has_include(<ultra_ui.h>)
+    FS *fs = &LittleFS; // Reading must still work on a full volume.
+    if (!LittleFS.totalBytes()) return;
+#else
     FS *fs;
     if (checkFS) {
         if (!getFsStorage(fs)) return;
@@ -335,6 +351,7 @@ void BruceConfigPins::loadFile(JsonDocument &jsonDoc, bool checkFS) {
         else return;
     }
 
+#endif
     if (!fs->exists(filepath)) return createFile();
 
     File file;
@@ -345,6 +362,9 @@ void BruceConfigPins::loadFile(JsonDocument &jsonDoc, bool checkFS) {
     }
 
     if (deserializeJson(jsonDoc, file)) {
+#if __has_include(<ultra_ui.h>)
+        jsonDoc.clear();
+#endif
         log_e("Failed to read config pins file, using default configuration");
         return;
     }
@@ -363,6 +383,9 @@ void BruceConfigPins::createFile() {
     JsonDocument jsonDoc;
     toJson(jsonDoc.to<JsonObject>());
 
+#if __has_include(<ultra_ui.h>)
+    UltraStorage::save(filepath,jsonDoc);
+#else
     // Open file for writing
     FS *fs = &LittleFS;
     File file = fs->open(filepath, FILE_WRITE);
@@ -381,17 +404,25 @@ void BruceConfigPins::createFile() {
 
     // don't try to mount SD Card if not previously mounted
     if (sdcardMounted) copyToFs(LittleFS, SD, filepath, false);
+#endif
 }
 
 void BruceConfigPins::saveFile() {
     JsonDocument jsonDoc;
     loadFile(jsonDoc);
 
+#if __has_include(<ultra_ui.h>)
+    if (!jsonDoc.is<JsonObject>()) return; // Preserve an unreadable file.
+#else
     if (jsonDoc.isNull()) return createFile();
+#endif
 
     jsonDoc.remove(getMacAddress());
     toJson(jsonDoc.as<JsonObject>());
 
+#if __has_include(<ultra_ui.h>)
+    UltraStorage::save(filepath,jsonDoc);
+#else
     // Open file for writing
     FS *fs = &LittleFS;
     File file = fs->open(filepath, FILE_WRITE);
@@ -408,13 +439,16 @@ void BruceConfigPins::saveFile() {
     jsonDoc.clear();
     // don't try to mount SD Card if not previously mounted
     if (sdcardMounted) copyToFs(LittleFS, SD, filepath, false);
+#endif
 }
 
 void BruceConfigPins::factoryReset() {
     FS *fs = &LittleFS;
     fs->rename(String(filepath), "/bak." + String(filepath).substring(1));
     // don't try to mount SD Card if not previously mounted
+#if !__has_include(<ultra_ui.h>)
     if (sdcardMounted) SD.rename(String(filepath), "/bak." + String(filepath).substring(1));
+#endif
 }
 
 void BruceConfigPins::validateConfig() {
@@ -522,7 +556,11 @@ void BruceConfigPins::setRotation(int value) {
 }
 
 void BruceConfigPins::validateRotationValue() {
+#if __has_include(<ultra_ui.h>)
+    if (rotation < 0 || rotation > 3) rotation = ROTATION;
+#else
     if (rotation < 0 || rotation > 3) rotation = 1;
+#endif
 }
 
 void BruceConfigPins::setBleName(String value) {

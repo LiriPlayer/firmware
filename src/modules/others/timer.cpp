@@ -10,6 +10,12 @@
 #include "core/display.h"
 #include "core/utils.h"
 #include "modules/others/audio.h"
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_menu_state.h"
+#include "core/ultra_activity.h"
+extern void ultraHapticTick();
+#define ULTRA_SESSION 1
+#endif
 
 // Constants for better maintainability
 #define DELAY_VALUE 150
@@ -140,7 +146,12 @@ bool Timer::responsiveDelay(unsigned long ms) {
 }
 
 void Timer::loop() {
+#ifdef ULTRA_SESSION
+    RunningActivity live(Activity::Timer,duration);
+    bool paused=false,wasPaused=false;
+#else
     unsigned long startMillis = millis();
+#endif
     unsigned long lastUpdateMillis = 0;
 
     int lastSeconds = -1; // Track last displayed value to avoid unnecessary redraws
@@ -153,8 +164,16 @@ void Timer::loop() {
         unsigned long currentMillis = millis();
 
         // Calculate elapsed time (handles millis() overflow correctly)
+#ifdef ULTRA_SESSION
+        const unsigned long remaining=ultraCountdown(paused);
+        const unsigned long elapsedMillis=remaining?0:duration;
+#else
         unsigned long elapsedMillis = currentMillis - startMillis;
+#endif
 
+#if __has_include(<ultra_ui.h>)
+        while (ultraHangTest) vTaskDelay(pdMS_TO_TICKS(50)); // test only: simulated hang
+#endif
         // Check for ESC/BACK button - exit timer
         if (check(EscPress)) { break; }
 
@@ -166,16 +185,30 @@ void Timer::loop() {
         }
 
         // Update display only once per second to reduce flicker and CPU usage
+#ifdef ULTRA_SESSION
+        if(currentMillis-lastUpdateMillis>=100 || lastSeconds<0){
+            const unsigned long remainingMillis=((remaining+999UL)/1000UL)*1000UL;
+#else
         if (currentMillis - lastUpdateMillis >= DISPLAY_UPDATE_INTERVAL) {
             unsigned long remainingMillis = duration - elapsedMillis;
+#endif
 
             int seconds = (remainingMillis / 1000) % 60;
             int minutes = (remainingMillis / 60000) % 60;
             int hours = (remainingMillis / 3600000) % 100;
 
             // Only redraw if the seconds value changed
-            if (seconds != lastSeconds) {
+            const int total=remainingMillis/1000;
+#ifdef ULTRA_SESSION
+            if(paused!=wasPaused){wasPaused=paused;lastSeconds=-1;}
+#endif
+            if (total != lastSeconds) {
                 snprintf(timeString, sizeof(timeString), "%02d:%02d:%02d", hours, minutes, seconds);
+#ifdef ULTRA_SESSION
+                char line[24];
+                snprintf(line,sizeof(line),"%s%s",paused?"II ":"",timeString);
+                ultraToolStatus(line);
+#endif
 
                 // Calculate optimal font size based on display width
                 uint8_t f_size = 4;
@@ -191,7 +224,11 @@ void Timer::loop() {
                 tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
                 tft.drawCentreString(timeString, timerX, timerY, 1);
 
-                lastSeconds = seconds;
+#ifdef ULTRA_SESSION
+                tft.setTextSize(2);
+                tft.drawCentreString(paused?"Pause":"     ",timerX,timerY+42,1);
+#endif
+                lastSeconds = total;
             }
 
             lastUpdateMillis = currentMillis;
@@ -202,6 +239,10 @@ void Timer::loop() {
 }
 
 void Timer::playAlarmPattern() {
+#ifdef ULTRA_SESSION
+    ultraToolAttention(); // bring the finished timer to the front, exactly once
+    ultraToolStatus("abgelaufen");
+#endif
     // Display "TIME'S UP!" message
     tft.fillScreen(bruceConfig.bgColor);
     drawMainBorderWithTitle("Timer finished!", false);
@@ -220,6 +261,9 @@ void Timer::playAlarmPattern() {
         if (check(SelPress) || check(EscPress)) { break; }
 
         // Pattern:
+#ifdef ULTRA_SESSION
+        ultraHapticTick(); // no buzzer on the Ultra: vibrate
+#endif
         _tone(2000, 1000);
 
         if (check(SelPress) || check(EscPress)) { break; }

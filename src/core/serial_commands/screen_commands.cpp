@@ -66,7 +66,13 @@ uint32_t hexColorCallback(cmd *c) {
         return false;
     }
 
-    uint32_t value = static_cast<uint32_t>(std::stoul(strValue.c_str(), nullptr, 16));
+    // eigen: std::stoul throws (abort) on bad input
+    char *endp = nullptr;
+    uint32_t value = static_cast<uint32_t>(strtoul(strValue.c_str(), &endp, 16));
+    if (strValue.length() == 0 || strValue.length() > 8 || (endp && *endp != '\0')) {
+        serialDevice->println("Invalid hex value: " + strValue);
+        return false;
+    }
 
     if (value > 0xFFFFFF) {
         serialDevice->println("Invalid color: " + strValue);
@@ -82,9 +88,16 @@ uint32_t hexColorCallback(cmd *c) {
     return true;
 }
 
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_time.h"
+#endif
 uint32_t clockCallback(cmd *c) {
 #if defined(HAS_RTC)
+#if __has_include(<ultra_ui.h>)
+    updateTimeStr(ultraLocal(_rtc.getTimeStruct()));
+#else
     updateTimeStr(_rtc.getTimeStruct());
+#endif
     serialDevice->printf("\nCurrent time: %s", timeStr);
 #else
     updateTimeStr(rtc.getTimeStruct());

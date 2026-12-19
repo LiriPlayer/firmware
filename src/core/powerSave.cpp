@@ -14,11 +14,45 @@ void fadeOutScreen(int startValue) {
 }
 
 void checkPowerSaveTime() {
+#if __has_include(<ultra_ui.h>)
+    extern volatile bool ultraResting;
+    if (ultraResting) return;
+    // eigen Build 13: a running tool gets the dimmed face with its status,
+    // never a dark screen (the tool keeps working behind the face).
+    extern bool ultraToolRunning();
+    extern void ultraRequestHome();
+    extern bool ultraToolAttentionActive();
+    extern bool ultraOverlayBusy();
+    extern bool ultraInApp();
+    extern bool ultraAwake();
+    // eigen 13f: inside a tool or its own menus the screen stays bright
+    // for at least 1 min; the watch face (also over a running tool) keeps the
+    // normal time (20 s).
+    const unsigned long appMs = 60000UL;
+    unsigned long dimMs = (unsigned long)bruceConfig.dimmerSet * 1000UL;
+    if (bruceConfig.dimmerSet != 0 && !ultraOverlayBusy() && ultraInApp() && dimMs < appMs) dimMs = appMs;
+    if (ultraToolRunning()) {
+        if (ultraAwake()) return;
+        if (bruceConfig.dimmerSet == 0 || dimmer || isSleeping) return;
+        if (millis() - previousMillis >= dimMs) {
+            dimmer = true;
+            // Dim, but keep a tool's own view (a firing alarm) in front: only
+            // slide the watch face over the tool when nothing is demanding the screen.
+            if (!ultraToolAttentionActive()) ultraRequestHome();
+            setBrightness(min(8, int(bruceConfig.bright)), false);
+        }
+        return;
+    }
+#endif
     if (bruceConfig.dimmerSet == 0) return;
 
     unsigned long elapsed = millis() - previousMillis;
     int startDimmerBright = bruceConfig.bright / 3;
+#if __has_include(<ultra_ui.h>)
+    unsigned long dimmerSetMs = dimMs;
+#else
     int dimmerSetMs = bruceConfig.dimmerSet * 1000;
+#endif
 
     if (elapsed >= dimmerSetMs && !dimmer && !isSleeping) {
         dimmer = true;

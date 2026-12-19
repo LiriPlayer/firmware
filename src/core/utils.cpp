@@ -1,8 +1,50 @@
 #include "utils.h"
+#if __has_include(<ultra_ui.h>)
+#include <ultra_ui.h>
+#define ULTRA_ROUNDED_UI 1
+#endif
 #include "core/wifi/wifi_common.h" //to return MAC addr
 #include "scrollableTextArea.h"
 #include <Preferences.h>
+#include <atomic>
 #include <globals.h>
+#ifdef ULTRA_ROUNDED_UI
+#include "ultra_menu_state.h"
+#include "ultra_activity.h"
+#include "ultra_time.h"
+#include <ArduinoJson.h>
+static UltraSnapshot visible;
+void ultraPublish(const std::vector<Option>& rows,const String &title,int index){
+    UltraSnapshot next;
+    next.title=title;next.active=index;next.type=menuOptionType;
+    if(rows.size()<=128){
+        next.labels.reserve(rows.size());
+        for(const auto &o:rows)next.labels.push_back(o.label);
+    }
+    inputLock();
+    std::swap(visible,next);
+    inputUnlock();
+}
+void ultraHideMenu(){
+    inputLock();
+    visible.active=-1;forceMenuOption=-1;
+    inputUnlock();
+}
+UltraSnapshot ultraSnapshot(){
+    inputLock();
+    UltraSnapshot current;
+    if(visible.active>=0)current=visible;
+    inputUnlock();
+    return current;
+}
+bool ultraChoose(int index,String &name){
+    inputLock();
+    bool valid=!ultraOverlayBusy() && visible.active>=0 && index>=0 && size_t(index)<visible.labels.size() && !ultraStopping();
+    if(valid){name=visible.labels[index];forceMenuOption=index;}
+    inputUnlock();
+    return valid;
+}
+#endif
 
 /*********************************************************************
 **  Function: backToMenu
@@ -42,21 +84,51 @@ int getBattery() {
 }
 
 void updateClockTimezone() {
+    // The UI and the background task share the same NTP client.
+    static std::atomic_flag updating = ATOMIC_FLAG_INIT;
+    if (!bruceConfig.automaticTimeUpdateViaNTP || updating.test_and_set()) return;
+    struct Unlock {
+        std::atomic_flag &flag;
+        ~Unlock() { flag.clear(); }
+    } unlock{updating};
+
     timeClient.begin();
-    timeClient.update();
-
+    if (!timeClient.update() || !bruceConfig.automaticTimeUpdateViaNTP) return;
     timeClient.setTimeOffset(bruceConfig.tmz * 3600);
-
-    localTime = timeClient.getEpochTime() + (bruceConfig.dst ? 3600 : 0);
+#ifdef ULTRA_ROUNDED_UI
+    const time_t candidate=time_t(timeClient.getEpochTime())+((bruceConfig.tmz!=1 && bruceConfig.dst)?3600:0);
+#else
+    const time_t candidate = time_t(timeClient.getEpochTime()) + (bruceConfig.dst ? 3600 : 0);
+#endif
+    // Reject an unset epoch and years outside the supported RTC century.
+    if (candidate < 1577836800LL || candidate >= 4102444800LL) return;
+#if defined(HAS_RTC)
+    struct tm fields = {};
+    // The configured UTC offset and DST are already included in candidate.
+    if (!gmtime_r(&candidate, &fields)) return;
+    struct tm *timeinfo = &fields;
+#endif
+    localTime = candidate;
 
 #if defined(HAS_RTC)
-    struct tm *timeinfo = localtime(&localTime);
     RTC_TimeTypeDef TimeStruct;
     TimeStruct.Hours = timeinfo->tm_hour;
     TimeStruct.Minutes = timeinfo->tm_min;
     TimeStruct.Seconds = timeinfo->tm_sec;
     _rtc.SetTime(&TimeStruct);
+#if defined(HAS_RTC_PCF85063A)
+    RTC_DateTypeDef date = {};
+    date.Year = timeinfo->tm_year + 1900;
+    date.Month = timeinfo->tm_mon + 1;
+    date.Date = timeinfo->tm_mday;
+    date.WeekDay = timeinfo->tm_wday;
+    _rtc.SetDate(&date);
+#endif
+#ifdef ULTRA_ROUNDED_UI
+    updateTimeStr(ultraLocal(_rtc.getTimeStruct()));
+#else
     updateTimeStr(_rtc.getTimeStruct());
+#endif
 #else
     rtc.setTime(localTime);
     updateTimeStr(rtc.getTimeStruct());
@@ -240,19 +312,36 @@ void showDeviceInfo() {
 ** Touchscreen Mapping, include this function after reading the touchPoint
 **********************************************************************/
 void touchHeatMap(struct BruceTouchPoint t) {
+#ifdef ULTRA_ROUNDED_UI
+    extern volatile bool ultraSwipeEnabled;
+    if (ultraSwipeEnabled) return;
+#endif
     int third_x = tftWidth / 3;
     int third_y = tftHeight / 3;
 
     // The footer band always reads as PREV/SEL/NEXT (the labels TouchFooter() draws there).
     // Everything above it is opt-out via touchZoneOutsideFooterEnabled, so a screen that wants to
     // hit-test raw taps itself (see loopOptions()) can turn zone-reading off without losing the footer.
+#ifdef ULTRA_ROUNDED_UI
+    if (t.y >= tftHeight) {
+        if (t.x < UltraUI::footerEdge(tftWidth, 1)) PrevPress = true;
+        else if (t.x < UltraUI::footerEdge(tftWidth, 2)) SelPress = true;
+        else NextPress = true;
+        return;
+    }
+#endif
     if (t.y <= tftHeight && !touchZoneOutsideFooterEnabled) return;
 
     if (t.x > third_x * 0 && t.x < third_x * 1) PrevPress = true;
     if (t.x > third_x * 1 && t.x < third_x * 2 && ((t.y > third_y && t.y < third_y * 2) || t.y > tftHeight))
         SelPress = true;
     if (t.x > third_x * 2 && t.x < third_x * 3 && t.y > third_y) NextPress = true;
-    if (t.x > third_x * 2 && t.x < third_x * 3 && t.y < third_y) EscPress = true;
+    if (t.x > third_x * 2 && t.x < third_x * 3 && t.y < third_y) {
+#ifdef ULTRA_ROUNDED_UI
+        if(ultraBack()){touchPoint.Clear();AnyKeyPress=false;return;}
+#endif
+        EscPress=true;
+    }
     if (t.x > third_x * 1 && t.x < third_x * 2 && t.y < third_y) UpPress = true;
     if (t.x > third_x * 1 && t.x < third_x * 2 && t.y > third_y * 2 && t.y < third_y * 3) DownPress = true;
     /*
@@ -274,6 +363,22 @@ void touchHeatMap(struct BruceTouchPoint t) {
 #endif
 
 String getOptionsJSON() {
+#ifdef ULTRA_ROUNDED_UI
+    auto view=ultraSnapshot();
+    JsonDocument doc;
+    doc["width"]=int(tftWidth);doc["height"]=int(tftHeight);
+    doc["menu"]=view.type==0?"main_menu":view.type==1?"sub_menu":"regular_menu";
+    doc["menu_title"]=view.title;doc["active"]=view.active;
+    auto array=doc["options"].to<JsonArray>();
+    int n=0;
+    for(auto &label:view.labels){
+        auto row=array.add<JsonObject>();
+        row["n"]=n++;row["label"]=label;
+    }
+    String json;
+    serializeJson(doc,json);
+    return json;
+#else
     String menutype = "regular_menu";
     if (menuOptionType == 0) menutype = "main_menu";
     else if (menuOptionType == 1) menutype = "sub_menu";
@@ -291,6 +396,7 @@ String getOptionsJSON() {
     }
     response += "], \"active\":" + String(sel) + "}";
     return response;
+#endif
 }
 
 /*********************************************************************

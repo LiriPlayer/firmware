@@ -1,5 +1,6 @@
 #if !defined(LITE_VERSION)
 #include "core/display.h"
+#include "core/wifi/wifi_common.h"
 #include <AsyncTCP.h>
 #include <DNSServer.h>
 #include <ESPAsyncWebServer.h>
@@ -15,6 +16,11 @@ void ReverseShell() {
     WiFiClient tcpClient;
     bool shellConnected = false;
     bool wsConnected = false;
+    // Command handed from the async WS callback to the main loop
+    // (no blocking I/O inside the AsyncTCP task).
+    String pendingCmd;
+    uint32_t pendingClientId = 0;
+    volatile bool hasPending = false;
 
     // ── WebSocket Event Handler ────────────────────────────────
     auto onWsEvent = [&](AsyncWebSocket *server,
@@ -33,26 +39,16 @@ void ReverseShell() {
 
             case WS_EVT_DATA:
                 if (shellConnected && tcpClient) {
-                    String cmd = String((char *)data);
+                    // WS frames are not NUL-terminated: honour len
+                    String cmd = String((const char *)data, len);
                     cmd.trim();
                     if (cmd.length() > 0) {
-                        tcpClient.println(cmd);
-
-                        // Read output and send back via WebSocket
-                        String output = "";
-                        unsigned long timeout = millis() + 3000;
-                        while (millis() < timeout) {
-                            if (tcpClient.available()) { output += tcpClient.readString(); }
-                            if (output.endsWith("\n> ") || output.endsWith("\n$ ") ||
-                                output.endsWith("\n# ")) {
-                                break;
-                            }
-                            delay(10);
-                        }
-                        if (output.length() > 0) {
-                            client->text(output);
+                        if (hasPending) {
+                            client->text("Busy: previous command still running.\r\n");
                         } else {
-                            client->text("[Command executed, no output]\r\n");
+                            pendingCmd = cmd;
+                            pendingClientId = client->id();
+                            hasPending = true; // set last: main loop reads after this
                         }
                     }
                 } else {
@@ -194,12 +190,42 @@ void ReverseShell() {
             tcpClient.stop();
         }
 
-        if (check(EscPress)) {
+        bool escPressed = false;
+        if (hasPending) {
+            String cmd = pendingCmd;
+            uint32_t clientId = pendingClientId;
+            String output = "";
+            if (shellConnected && tcpClient) {
+                tcpClient.println(cmd);
+                unsigned long timeout = millis() + 3000;
+                while (millis() < timeout) {
+                    if (tcpClient.available()) { output += tcpClient.readString(); }
+                    if (output.endsWith("\n> ") || output.endsWith("\n$ ") || output.endsWith("\n# ")) {
+                        break;
+                    }
+                    if (check(EscPress)) {
+                        escPressed = true;
+                        break;
+                    }
+                    delay(10);
+                }
+                if (output.length() == 0) output = "[Command executed, no output]\r\n";
+            } else {
+                output = "Error: No shell connected.\r\n";
+            }
+            ws.text(clientId, output);
+            hasPending = false;
+        }
+
+        if (escPressed || check(EscPress)) {
             tft.println("Exiting reverse shell server...");
+            tcpClient.stop();
             tcpServer.stop();
             ws.closeAll();
             webServer.end();
             dnsServer.stop();
+            // Free the AP's RAM (otherwise BLE features fail with Low RAM later)
+            wifiDisconnect();
             break;
         }
         delay(10);

@@ -250,7 +250,8 @@ void handleUpload(
                     return;
                 } else chunck_no += 1;
                 String enc_password = request->arg("password");
-                String plaintext = String((char *)data).substring(0, len);
+                // upload chunk is not NUL-terminated: honour len
+                String plaintext = String((const char *)data, len);
                 String cyphertxt = encryptString(plaintext, enc_password);
                 if (cyphertxt == "") { return; }
                 if (request->_tempFile)

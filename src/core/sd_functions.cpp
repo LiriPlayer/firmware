@@ -705,7 +705,7 @@ String loopSD(FS &fs, bool filePicker, const String &allowed_ext, String rootPat
                     {"New Folder", [=, &fs]() { createFolder(fs, Folder); }},
                     {"Rename",
                      [=, &fs]() {
-                         renameFile(fs, Folder + fileList[index].filename, fileList[index].filename);
+                         renameFile(fs, Folder + (Folder == "/" ? "" : "/") + fileList[index].filename, fileList[index].filename);
                      }},
                     {"Delete", [=, &fs]() { deleteFromSd(fs, Folder + "/" + fileList[index].filename); }},
                     {"Close Menu", [&]() { yield(); }},

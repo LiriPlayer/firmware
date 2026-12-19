@@ -1,4 +1,5 @@
 #include "core/bus_HAL.h"
+#include "core/display.h"
 #include "core/powerSave.h"
 #include "core/utils.h"
 #include "hal/device.h"
@@ -7,6 +8,8 @@
 #include <Wire.h>
 #include <XPowersLib.h>
 #include <globals.h>
+#include "core/ultra_menu_state.h"
+#include "core/ultra_activity.h"
 #include <interface.h>
 
 // GPIO expander (XL9555, register-compatible with the PCA9555)
@@ -18,6 +21,36 @@
 XPowersAXP2101 PPM;
 IoExpanderXL9555 xio;
 HapticDriver_DRV2605 drv;
+extern bool ultraHapticsEnabled;
+extern volatile bool ultraSwipeEnabled;
+volatile bool ultraOnFace=false, ultraPullDown=false;
+
+// STATUS1 bit 5 includes a full battery on USB. Charging alone is insufficient.
+int ultraDischargePercent() {
+    inputLock();
+    const int a=PPM.readRegister(XPOWERS_AXP2101_STATUS1);
+    const int b=PPM.readRegister(XPOWERS_AXP2101_STATUS2);
+    const int percent=PPM.getBatteryPercent();
+    inputUnlock();
+    if(a<0 || b<0 || (a&0x20) || (b>>5)!=2 || percent<1 || percent>100) return -1;
+    return percent;
+}
+extern volatile int ultraDragX, ultraDragY;
+static bool liftPmu = false;
+// ALDO4 is dedicated to BHI260AP on the Ultra. Read the register back
+// explicitly so an I2C failure cannot be mistaken for "off".
+bool ultraLiftPower(bool on) {
+    if (!liftPmu) return false;
+    inputLock();
+    const bool wrote = on ? PPM.enableALDO4() : PPM.disableALDO4();
+    const int state = PPM.readRegister(XPOWERS_AXP2101_LDO_ONOFF_CTRL0);
+    inputUnlock();
+    const bool ok = wrote && state >= 0 && bool(state & 8) == on;
+    Serial.printf("[Lift] ALDO4 %s %s\n", on ? "on" : "off", ok ? "verified" : "failed");
+    return ok;
+}
+static bool powerKeyReady = false, hapticReady = false;
+static constexpr int kUltraPmuInt = 7; // AXP2101 interrupt, active low
 
 // GPIOs (https://wiki.lilygo.cc/products/t-watch-series/t-watch-ultra/)
 #define BOOT_BTN 0
@@ -33,6 +66,7 @@ HapticDriver_DRV2605 drv;
 #define EXPANDS_TOUCH_RST 8  // CST9217 touch reset
 #define EXPANDS_SD_DET 10    // microSD card detect
 #define EXPANDS_LORA_RF_SW 11// antenna switch: HIGH = built-in LoRa antenna, LOW = USB
+#include "../../src/core/ultra_antenna.h"
 
 // AXP2101 rails (LilyGo factory assignment):
 // ALDO1 SD card / ALDO2 display / ALDO3 radio (LoRa) / ALDO4 sensor (1.8V)
@@ -49,13 +83,12 @@ static DeviceTouch touchCfg() {
     // driver's auto-probe (CST226/CST8XX first), which would pulse RST and
     // poke foreign register maps before reaching the right driver.
     cfg.cst8xx_model = 2; // TouchDrv_CST92XX
-    // Derived from the manual per-rotation math against displayConfig
-    // (rot0: swap only; rot1: mirrorY; rot2: swap+mirrorX+mirrorY; rot3:
-    // identity) -- same table the upstream port ships for this panel.
-    // rotation:        0     1      2     3
-    const bool swapXY[4] = {true, false, true, false};
-    const bool mirrorX[4] = {false, false, true, false};
-    const bool mirrorY[4] = {false, true, true, false};
+    // Inverse of the canvas rotation relative to native portrait (3).
+    // CST9217 applies swap first, then mirrors around inclusive maxima.
+    // logical r:              0      1      2      3
+    const bool swapXY[4]  = {true,  false, true,  false};
+    const bool mirrorX[4] = {false, true,  true,  false};
+    const bool mirrorY[4] = {true,  true,  false, false};
     for (int i = 0; i < 4; i++) {
         cfg.SwapXY[i] = swapXY[i];
         cfg.MirrorX[i] = mirrorX[i];
@@ -130,7 +163,10 @@ void _setup_gpio() {
     Wire.begin(bruceConfigPins.sys_i2c.sda, bruceConfigPins.sys_i2c.scl);
 
     // Power management (AXP2101 at 0x34)
-    if (PPM.init(Wire, bruceConfigPins.sys_i2c.sda, bruceConfigPins.sys_i2c.scl, AXP2101_SLAVE_ADDRESS)) {
+    auto startPmu=[](){return PPM.init(Wire, bruceConfigPins.sys_i2c.sda, bruceConfigPins.sys_i2c.scl, AXP2101_SLAVE_ADDRESS);};
+    bool pmuOK=startPmu();
+    if(!pmuOK) { delay(40); pmuOK=startPmu(); }
+    if (pmuOK) {
         PPM.setSysPowerDownVoltage(3300);
         PPM.setChargeTargetVoltage(XPOWERS_AXP2101_CHG_VOL_4V2);
         // Battery is 1100 mAh; LilyGO recommends charging below half capacity
@@ -145,7 +181,8 @@ void _setup_gpio() {
         PPM.setALDO3Voltage(3300);  // Radio (LoRa)
         PPM.enableALDO3();
         PPM.setALDO4Voltage(1800);  // Sensor (BHI260AP)
-        PPM.enableALDO4();
+        liftPmu = true;
+        ultraLiftPower(false);
         PPM.setBLDO1Voltage(3300);  // GNSS
         PPM.enableBLDO1();
         PPM.setBLDO2Voltage(3300);  // Speaker amplifier
@@ -158,7 +195,7 @@ void _setup_gpio() {
         PPM.disableDC5();
         PPM.disableCPUSLDO();
         PPM.disableDLDO2();
-        // Power button timing: hold 1 s to power on, 6 s to power off
+        // Keep hardware shutdown independent of menu navigation.
         PPM.setPowerKeyPressOnTime(XPOWERS_POWERON_128MS);
         PPM.setPowerKeyPressOffTime(XPOWERS_POWEROFF_6S);
         // No battery temperature sensing on this board
@@ -169,6 +206,9 @@ void _setup_gpio() {
         PPM.enableSystemVoltageMeasure();
         PPM.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
         PPM.clearIrqStatus();
+        pinMode(kUltraPmuInt, INPUT_PULLUP);
+        powerKeyReady = PPM.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ);
+        if (!powerKeyReady) Serial.println("POWER short press unavailable");
     } else {
         Serial.println("AXP2101 not found");
     }
@@ -201,7 +241,9 @@ void _setup_gpio() {
         Serial.println("Failed to find DRV2605.");
     } else {
         drv.selectLibrary(1);
-        drv.setMode(HapticMode::INTERNAL_TRIGGER);
+        hapticReady = drv.setMode(HapticMode::INTERNAL_TRIGGER);
+        drv.setWaveform(0, 9); // Soft Bump 30%, single impulse
+        drv.setWaveform(1, 0);
     }
 
     // Onboard NFC is the ST25R3916; onboard radio is an SX1262
@@ -230,7 +272,9 @@ void _post_setup_gpio() {
 ** Description:   Delivers the battery value from 1-100
 ***************************************************************************************/
 int getBattery() {
+    inputLock(); // serialize AXP register selection and read with POWER handling
     int percent = PPM.getBatteryPercent();
+    inputUnlock();
     return (percent < 0) ? 0 : (percent >= 100) ? 100 : percent;
 }
 
@@ -248,23 +292,249 @@ void _setBrightness(uint8_t brightval) {
     if (panel) panel->setBrightness(brightval * 254 / 100);
 }
 
-/*********************************************************************
-** Function: InputHandler
-** Handles the variables PrevPress, NextPress, SelPress, AnyKeyPress and EscPress
-**********************************************************************/
-void InputHandler(void) {
-    static unsigned long tm = 0;
-    if (millis() - tm > 200 || LongPress) {
-        BruceTouchPoint t;
-        if (hal_touch_read(touchCfg(), t)) {
-            tm = millis();
-            if (!hal_touch_apply(t)) return;
-            drv.setWaveform(0, 75);
-            drv.setWaveform(1, 0); // end waveform
-            drv.run();
+// InputHandler already holds the recursive input lock. The settings screen
+// may also request one tick when feedback is re-enabled.
+void ultraHapticTick() {
+    inputLock();
+    static uint32_t lastTick = 0;
+    const uint32_t now = millis();
+    if (hapticReady && ultraHapticsEnabled && now - lastTick >= 100) {
+        lastTick = now;
+        drv.run();
+    }
+    inputUnlock();
+}
+
+static bool takePowerHome() {
+    if (!powerKeyReady || digitalRead(kUltraPmuInt) != LOW) return false;
+    // Only query the PMU on an asserted IRQ. Do not mistake read errors (-1)
+    // for key events or dispatch twice if the write-one-to-clear failed.
+    static uint32_t lastRead = 0;
+    const uint32_t now = millis();
+    if (now - lastRead < 50) return false;
+    lastRead = now;
+    constexpr uint8_t mask = XPOWERS_AXP2101_PKEY_SHORT_IRQ >> 8;
+    const int status = PPM.readRegister(XPOWERS_AXP2101_INTSTS2);
+    if (status < 0 || !(status & mask)) return false;
+    return PPM.writeRegister(XPOWERS_AXP2101_INTSTS2, mask) == 0;
+}
+
+volatile uint32_t ultraTapSeq = 0;
+volatile int ultraTapX = 0, ultraTapY = 0;
+struct UltraContact {
+    BruceTouchPoint start{};
+    bool active = false, swipeMode = false, cancelled = false, missing = false;
+    uint32_t missingSince = 0;
+    int direction = 0;
+
+    void clearDrag() {
+        ultraDragX = 0;
+        ultraDragY = 0;
+    }
+    void cancel() {
+        cancelled = true;
+        clearDrag();
+    }
+    void update(bool down, const BruceTouchPoint &p, uint32_t now) {
+        const bool swipe = ultraSwipeEnabled;
+        if (active && swipe != swipeMode) cancel();
+        if (down) {
+            missing = false;
+            if (!active) {
+                active = true;
+                swipeMode = swipe;
+                start = p;
+                direction = 0;
+                cancelled = isSleeping || wakeUpScreen();
+                if (isSleeping) AnyKeyPress = true;
+                if (!cancelled && !swipe && hal_touch_apply(start, false)) ultraHapticTick();
+                return;
+            }
+            if (cancelled) return;
+            previousMillis = now;
+            if (!swipe) {
+                // Some dialogs explicitly request sustained input (file picker).
+                // Never repeat the vibration or submit a second ordinary tap.
+                if (LongPress && digitalRead(BOOT_BTN) == HIGH) hal_touch_apply(p, false);
+                return;
+            }
+            const int dx = int(p.x) - int(start.x), dy = int(p.y) - int(start.y);
+            ultraDragX = dx;
+            ultraDragY = dy;
+            const int delta = abs(dx) >= abs(dy) ? dx : dy;
+            if (!direction && abs(delta) >= (ultraOnFace ? 18 : 38)) direction = delta < 0 ? 1 : -1;
+            return;
+        }
+        if (!active) return;
+        // A single missing sample does not prove release on CST9217.
+        if (!missing) {
+            missing = true;
+            missingSince = now;
+            return;
+        }
+        if (now - missingSince < 30) return;
+        active = false;
+        const bool pull = ultraOnFace && start.y <= 88 && ultraDragY >= 55 && ultraDragY > abs(ultraDragX);
+        clearDrag();
+        if (cancelled || !swipeMode || isSleeping || wakeUpScreen()) return;
+        if (direction) {
+            if (ultraOnFace && !pull) return; // never turn a drag on the dial into a page or tap
+            if (pull) ultraPullDown = true;
+            else if (direction > 0) NextPagePress = true;
+            else PrevPagePress = true;
+            AnyKeyPress = true;
+        } else {
+            if (hal_touch_apply(start, false)) ultraHapticTick();
+            // eigen 14g2: the input task clears touchPoint after ~85 ms. Keep the
+            // released tap with a sequence number for loops that draw or write SD longer.
+            if (touchPoint.pressed) {
+                ultraTapX = touchPoint.x;
+                ultraTapY = touchPoint.y;
+                ultraTapSeq = ultraTapSeq + 1;
+            }
         }
     }
-    hal_buttons_poll_1(buttonsCfg());
+};
+
+// eigen 13f, USB test only: "nav touch:x,y ms" holds a finger at screen x,y
+// for ms, through the same input path as the real touch controller.
+volatile int ultraFakeTouchX = 0, ultraFakeTouchY = 0;
+volatile uint32_t ultraFakeTouchUntil = 0;
+static bool ultraTouchRead(BruceTouchPoint &p) {
+    const uint32_t until = ultraFakeTouchUntil;
+    if (until) {
+        if (int32_t(until - millis()) > 0) {
+            p.x = ultraFakeTouchX;
+            p.y = ultraFakeTouchY;
+            p.pressed = true;
+            return true;
+        }
+        ultraFakeTouchUntil = 0;
+    }
+    return hal_touch_read(touchCfg(), p);
+}
+
+void InputHandler(void) {
+    static UltraContact contact;
+    static uint8_t lastRotation = ROTATION;
+    const uint8_t rotation = tft.getRotation();
+    if (lastRotation != rotation) {
+        contact.cancel(); // no tap or swipe across coordinate systems
+        lastRotation = rotation;
+    }
+    // eigen Build 13. POWER (upper, PMU) short: watch face, never a stop.
+    // BOOT (lower, GPIO0): short = back on release, held 2 s = stop the
+    // running tool that was active when the press began. Held at startup or
+    // pressed while dark: ignored until released.
+    extern void ultraRequestHome();
+    extern void ultraToggleHome();
+    extern bool ultraSessionHit(int,int);
+    extern bool ultraRinging();
+    extern void ultraSilence();
+    static bool sampled=false, stable=false, armed=false, consumed=false, stopSent=false;
+    static uint32_t edge=0, pressAt=0, target=0;
+    const uint32_t now=millis();
+    const bool low=digitalRead(BOOT_BTN)==LOW;
+    if(low!=sampled){ sampled=low; edge=now; }
+    if(now-edge>=24){
+        if(!sampled) armed=true;
+        if(stable!=sampled){
+            stable=sampled;
+            if(stable){ // pressed
+                pressAt=now; stopSent=false;
+                consumed=!armed;
+                previousMillis=now;
+                if(!consumed && ultraRinging()){ultraSilence();consumed=true;}
+                if(!consumed && (isScreenOff || isSleeping)){wakeUpScreen();consumed=true;}
+                else if(!consumed && dimmer) wakeUpScreen();
+                target=consumed?0:ultraToolInstance();
+            } else if(armed){ // released
+                const uint32_t held=now-pressAt;
+                if(!consumed && !stopSent){
+                    if(held<400){
+                        if(target==ultraToolInstance() && !ultraBack()){EscPress=true;AnyKeyPress=true;}
+                    } else ultraHoldProgress(-1); // released early: cancel, no late back
+                }
+                consumed=false; target=0;
+            }
+        }
+    }
+    if(stable && armed && !consumed && !stopSent && target){
+        const uint32_t held=now-pressAt;
+        if(held>=2000){
+            stopSent=true;
+            ultraRequestStop(target);
+        } else if(held>=400) ultraHoldProgress(int((held-400)*1000/1600));
+    }
+    if(takePowerHome()){
+        contact.cancel();
+        previousMillis=now;
+        const bool wasResting = isSleeping || isScreenOff; // dimmed counts as awake (13e R7)
+        if(!isSleeping) wakeUpScreen();
+        // First press from a dark screen only wakes to the face; once visible
+        // (also dimmed), POWER toggles between the watch face and the running tool.
+        if(wasResting) ultraRequestHome();
+        else ultraToggleHome();
+        return;
+    }
+    if(low){ contact.cancel(); return; }
+    // Keep ownership of a finger until release even if a stop, alarm or
+    // completed action changes the visible layer in the middle of a press.
+    static bool touching=false, stopZone=false, consumedTouch=false;
+    static BruceTouchPoint first{},last{};
+    static uint32_t lostAt=0,downAt=0,forId=0;
+    static int layer=0,swipe=0;
+    if(ultraOverlayBusy() || touching){
+        extern void ultraStopHint();
+        BruceTouchPoint p{};
+        const bool down=ultraTouchRead(p);
+        contact.cancel();
+        // A tool maps Back on touch-down. Finish that contact here so the
+        // same finger cannot also activate the newly exposed module tile.
+        if(contact.active){contact.update(down,p,now);return;}
+        if(down){
+            if(!touching){
+                touching=true; first=p; downAt=now; previousMillis=now;
+                layer=ultraLayer(); forId=ultraToolInstance(); swipe=0;
+                consumedTouch=dimmer || isScreenOff || !forId || layer==2;
+                if(dimmer || isScreenOff) wakeUpScreen();
+                stopZone=!consumedTouch && layer>=LiveUI::modules &&
+                    LiveUI::slot(tftWidth,tftHeight,p.x,p.y)==0;
+            }
+            lostAt=0; last=p;
+            int dx=last.x-first.x,dy=last.y-first.y;
+            if(!swipe && max(abs(dx),abs(dy))>=38){
+                swipe=(abs(dx)>abs(dy)?dx:dy)<0?1:-1;
+            }
+            if(forId!=ultraToolInstance() || layer!=ultraLayer()) consumedTouch=true;
+            if(stopZone && (swipe || consumedTouch || LiveUI::slot(tftWidth,tftHeight,p.x,p.y)!=0)){
+                ultraHoldProgress(-1); stopZone=false; consumedTouch=true;
+            }
+            if(stopZone && !consumedTouch){
+                const uint32_t held=now-downAt;
+                previousMillis=now;
+                if(held>=1200){consumedTouch=true;stopZone=false;ultraRequestStop(forId);}
+                else if(held>=250) ultraHoldProgress(int((held-250)*1000/950));
+            }
+            return;
+        }
+        if(!touching)return;
+        if(!lostAt){lostAt=now;return;}
+        if(now-lostAt<30)return;
+        touching=false;lostAt=0;
+        if(consumedTouch || layer!=ultraLayer() || forId!=ultraToolInstance())return;
+        if(stopZone){ultraHoldProgress(-1);ultraStopHint();return;}
+        if(layer==1 && !swipe && ultraSessionHit(first.x,first.y)){
+            ultraHapticTick();ultraOverlayOpen();
+        }else if(ultraMenuGesture(forId,layer,first.x,first.y,swipe))ultraHapticTick();
+        return;
+    }
+    BruceTouchPoint p{};
+    const bool down = ultraTouchRead(p);
+    contact.update(down, p, millis());
+    extern void ultraSubContact(bool down, int x, int y, bool usable);
+    ultraSubContact(down,p.x,p.y,!contact.cancelled && !contact.direction);
+
 }
 
 /*********************************************************************
@@ -288,7 +558,12 @@ void powerOff() {
 ** Function name: isCharging()
 ** Description:   Determines if the device is charging
 ***************************************************************************************/
-bool isCharging() { return PPM.isCharging(); }
+bool isCharging() {
+    inputLock();
+    const bool charging = PPM.isCharging();
+    inputUnlock();
+    return charging;
+}
 
 /*********************************************************************
 ** Function: _setup_codec_speaker

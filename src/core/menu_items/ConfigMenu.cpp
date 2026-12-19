@@ -36,6 +36,20 @@ void ConfigMenu::optionsMenu() {
 #endif
         };
 
+#if __has_include(<ultra_ui.h>)
+        extern void ultraSettings(std::vector<Option> &);
+        std::vector<Option> watchOptions;
+        ultraSettings(watchOptions);
+        localOptions.insert(localOptions.begin(),watchOptions.begin(),watchOptions.end());
+        extern void ultraQuickSettings();
+        extern void ultraThemes();
+        extern void ultraFavourites();
+        localOptions.insert(localOptions.begin(),Option("Themen",ultraThemes));
+        localOptions.emplace_back("Favoriten",ultraFavourites);
+        localOptions.emplace_back("Schnellzugriff",ultraQuickSettings);
+        extern void ultraExtras(std::vector<Option>&);
+        ultraExtras(localOptions);
+#endif
 #if !defined(LITE_VERSION)
         if (!appStoreInstalled()) {
             localOptions.push_back({"Install App Store", []() { installAppStoreJS(); }});
@@ -49,7 +63,11 @@ void ConfigMenu::optionsMenu() {
         localOptions.push_back({"About", showDeviceInfo});
         localOptions.push_back({"Main Menu", []() {}});
 
+#if __has_include(<ultra_ui.h>)
+        int selected = loopOptions(localOptions, MENU_TYPE_SUBMENU, "System");
+#else
         int selected = loopOptions(localOptions, MENU_TYPE_SUBMENU, "Config");
+#endif
 
         // Exit to Main Menu only if user pressed Back
         if (selected == -1 || selected == localOptions.size() - 1) { return; }
@@ -66,10 +84,21 @@ void ConfigMenu::displayUIMenu() {
         std::vector<Option> localOptions = {
             {"Brightness",  [this]() { setBrightnessMenu(); }               },
             {"Dim Time",    [this]() { setDimmerTimeMenu(); }               },
+#if __has_include(<ultra_ui.h>)
+            {"Ausrichtung", []() { gsetRotation(true); }},
+#else
             {"Orientation", [this]() { lambdaHelper(gsetRotation, true)(); }},
+#endif
+#if !__has_include(<ultra_ui.h>)
             {"Menu Layout", [this]() { setMainMenuStyleMenu(); }            },
+#endif
             {"UI Color",    [this]() { setUIColor(); }                      },
+#if __has_include(<ultra_ui.h>)
+            {"Themen",      []() { extern void ultraThemes(); ultraThemes(); }},
+            {"UI Theme-Datei", [this]() { setTheme(); }},
+#else
             {"UI Theme",    [this]() { setTheme(); }                        },
+#endif
 #if defined(HAS_RESISTIVE_TOUCH)
             {"Calibrate Touch", []() { calibrateTouch(); }                  },
 #endif

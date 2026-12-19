@@ -1,3 +1,19 @@
+# ✨ Liri Spark
+
+**A personal firmware for the LilyGO T-Watch Ultra, based on [Bruce](https://github.com/BruceDevices/firmware).**
+
+Liri Spark is a fork of Bruce. Almost everything you see here – the tools, the menus, the hardware support – is the work of the Bruce team and its contributors (pr3y, bmorcelli and many more). Thank you for building it and sharing it as open source!
+
+- **Not an official Bruce release** and not affiliated with the Bruce project. Questions or problems with Liri Spark belong here, please don't send them to the Bruce team.
+- **Fixes go back to Bruce.** Changes that help every T-Watch Ultra user are sent upstream as pull requests (for example [BruceDevices/firmware#3220](https://github.com/BruceDevices/firmware/pull/3220)).
+- **What Liri Spark adds:** its own watch face, menu design and Sub-GHz screens for the T-Watch Ultra. These changes will appear on this branch (`liri-spark`). The `main` branch follows Bruce unchanged.
+- **License:** AGPL-3.0, same as Bruce. The Liri name and logo are not covered by the code license.
+- Part of the Liri family: [Liri Media Player](https://github.com/LiriPlayer/liri-releases).
+
+---
+
+*Original Bruce README below.*
+
 ![Bruce Main Menu](./media/pictures/bruce_banner.jpg)
 
 # :shark: Bruce

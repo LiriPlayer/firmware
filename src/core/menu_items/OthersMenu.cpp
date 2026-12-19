@@ -10,7 +10,9 @@
 #include "modules/others/qrcode_menu.h"
 #include "modules/others/tururururu.h"
 #include "modules/others/u2f.h"
-// Removed: #include "modules/others/timer.h"
+#if __has_include(<ultra_ui.h>)
+#include "modules/others/timer.h"
+#endif
 
 void OthersMenu::optionsMenu() {
     options = {
@@ -26,11 +28,13 @@ void OthersMenu::optionsMenu() {
         {"BadUSB & HID", [this]() { badUsbHidMenu(); }},
 #endif
 
-#ifndef LITE_VERSION
+#if !defined(LITE_VERSION) && !__has_include(<ultra_ui.h>)
         {"iButton",      setup_ibutton                },
 #endif
 
-        // Timer removed - moved to another "Clock"
+#if __has_include(<ultra_ui.h>)
+        {"Timer", [](){ Timer(); }},
+#endif
     };
 
     addOptionToMainMenu();

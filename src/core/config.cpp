@@ -1,6 +1,9 @@
 #include "config.h"
 #include "mifare_keys_manager.h"
 #include "sd_functions.h"
+#if __has_include(<ultra_ui.h>)
+#include "ultra_storage.h"
+#endif
 #include <algorithm>
 
 JsonDocument BruceConfig::toJson() const {
@@ -90,6 +93,10 @@ JsonDocument BruceConfig::toJson() const {
 }
 
 void BruceConfig::fromFile(bool checkFS) {
+#if __has_include(<ultra_ui.h>)
+    FS *fs = &LittleFS; // Reading must still work on a full volume.
+    if (!LittleFS.totalBytes()) return;
+#else
     FS *fs;
     if (checkFS) {
         if (!getFsStorage(fs)) {
@@ -101,6 +108,7 @@ void BruceConfig::fromFile(bool checkFS) {
         else return;
     }
 
+#endif
     if (!fs->exists(filepath)) {
         log_i("Config file not found. Creating default config");
         return saveFile();
@@ -459,6 +467,9 @@ void BruceConfig::saveFile() {
     FS *fs = &LittleFS;
     JsonDocument jsonDoc = toJson();
 
+#if __has_include(<ultra_ui.h>)
+    UltraStorage::save(filepath,jsonDoc);
+#else
     // Open file for writing
     File file = fs->open(filepath, FILE_WRITE);
     if (!file) {
@@ -474,12 +485,15 @@ void BruceConfig::saveFile() {
     file.close();
 
     if (setupSdCard()) copyToFs(LittleFS, SD, filepath, false);
+#endif
 }
 
 void BruceConfig::factoryReset() {
     FS *fs = &LittleFS;
     fs->rename(String(filepath), "/bak." + String(filepath).substring(1));
+#if !__has_include(<ultra_ui.h>)
     if (setupSdCard()) SD.rename(String(filepath), "/bak." + String(filepath).substring(1));
+#endif
     ESP.restart();
 }
 

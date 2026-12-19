@@ -1,3 +1,7 @@
+#if __has_include(<ultra_ui.h>)
+#include "core/ultra_activity.h"
+#include "core/ultra_menu_state.h"
+#endif
 #if !defined(LITE_VERSION)
 #include "LoRaRF.h"
 #include "WString.h"
@@ -333,6 +337,9 @@ void selectRadioVariant(JsonDocument &doc) {
 }
 
 void mainloop() {
+#if __has_include(<ultra_ui.h>)
+    RunningActivity live(Activity::Chat);
+#endif
     long pressStartTime = 0;
     bool isPressing = false;
     bool breakloop = false;
@@ -340,6 +347,9 @@ void mainloop() {
         render();
         reciveMessage();
         if (breakloop) { break; }
+#if __has_include(<ultra_ui.h>)
+        if(ultraStopping()) break;
+#endif
 #ifdef HAS_3_BUTTONS
         if (EscPress) {
             long _tmp = millis();

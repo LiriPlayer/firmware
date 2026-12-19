@@ -8,6 +8,7 @@
 #include "core/wifi/wifi_common.h"
 #include "esp_wifi.h"
 #include "wifi_atks.h"
+#include <new>
 
 static DNSServer &sharedEvilPortalDnsServer() {
     static DNSServer server;
@@ -263,8 +264,13 @@ void EvilPortal::setupRoutes() {
         }
     });
 
-    _captiveHandler = new CaptiveRequestHandler(this);
-    webServer.addHandler(_captiveHandler).setFilter(ON_AP_FILTER);
+    // Low RAM after other WiFi features: skip the captive handler instead of aborting
+    _captiveHandler = new (std::nothrow) CaptiveRequestHandler(this);
+    if (_captiveHandler != nullptr) {
+        webServer.addHandler(_captiveHandler).setFilter(ON_AP_FILTER);
+    } else {
+        Serial.println("[EvilPortal] Low RAM: captive handler skipped");
+    }
 }
 
 void EvilPortal::restartWiFi(bool reset) {

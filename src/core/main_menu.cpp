@@ -1,27 +1,44 @@
 #include "main_menu.h"
+#if __has_include(<ultra_ui.h>)
+#include <ultra_ui.h>
+#define ULTRA_ROUNDED_UI 1
+#endif
 #include "display.h"
 #include "utils.h"
 #include <globals.h>
+
+#ifdef ULTRA_ROUNDED_UI
+#include "ultra_watch.inc"
+#endif
 
 MainMenu::MainMenu() {
     _menuItems = {
         &wifiMenu,
         &bleMenu,
+#ifndef ULTRA_ROUNDED_UI
         &rfMenu,
         &nrf24Menu,
         &irMenu,
+#endif
         &rfidMenu,
         &gpsMenu,
 #if !defined(LITE_VERSION)
+#ifndef ULTRA_ROUNDED_UI
         &ethernetMenu,
         &fmMenu,
+#endif
         &loraMenu,
+#ifdef ULTRA_ROUNDED_UI
+        &UltraSub::menu,
+#endif
 #endif
         &fileMenu,
 #if !defined(LITE_VERSION) && !defined(DISABLE_INTERPRETER)
         &scriptsMenu,
 #endif
+#ifndef ULTRA_ROUNDED_UI
         &clockMenu,
+#endif
 #if !defined(LITE_VERSION)
         &connectMenu,
         &wireToolsMenu,
@@ -45,6 +62,10 @@ void MainMenu::begin(void) {
     returnToMenu = false;
     options = {};
 
+#ifdef ULTRA_ROUNDED_UI
+    ultraHome(_menuItems, _currentIndex);
+    return;
+#endif
     bool gridStyle = bruceConfig.mainMenuStyle == MAIN_MENU_GRID;
 
     // Option::hover is a plain function pointer, so both renderers stay capture-less
@@ -76,6 +97,10 @@ void MainMenu::begin(void) {
     }
 
     std::vector<String> l = bruceConfig.disabledMenus;
+#if defined(BOARD_HIDDEN_MENUS)
+    // eigen: menus for hardware this board does not have; not undone by bruce.conf or "Show All"
+    for (const char *h : BOARD_HIDDEN_MENUS) l.push_back(String(h));
+#endif
     for (int i = 0; i < _totalItems; i++) {
         String itemName = _menuItems[i]->getName();
         if (find(l.begin(), l.end(), itemName) == l.end()) { // If menu item is not disabled
@@ -136,11 +161,18 @@ void MainMenu::buildGridLayout(int itemCount) {
 
     if (itemCount < 1) itemCount = 1;
 
+#ifdef ULTRA_ROUNDED_UI
+    int areaX = UltraUI::listInset;
+    int areaY = UltraUI::listTop;
+    int areaW = tftWidth - 2 * areaX - PAGE_TAP_W;
+    int areaH = tftHeight - areaY - UltraUI::bottomGap;
+#else
     int areaX = BORDER_OFFSET_FROM_SCREEN_EDGE + 2;
     int areaY = STATUS_BAR_HEIGHT - 2; // first line free under the status bar separator
     int areaW = tftWidth - 2 * areaX - PAGE_TAP_W;
     int areaH = tftHeight - areaY - BORDER_OFFSET_BOTTOM - 2;
 
+#endif
     // Try every column count down to the MIN_CELL_W floor and keep the one whose resulting cells
     // are largest in their smaller dimension (min(cellW, cellH)) — that's what a lopsided grid
     // wastes: a handful of very wide, short rows or very tall, narrow columns both score low here,
@@ -278,7 +310,11 @@ void MainMenu::drawGridCell(int index, bool selected) {
 **  Thin indicator on the right telling there are more rows off screen
 **********************************************************************/
 void MainMenu::drawGridScrollBar() {
+#ifdef ULTRA_ROUNDED_UI
+    int barX = tftWidth - UltraUI::listInset - 4;
+#else
     int barX = tftWidth - BORDER_OFFSET_FROM_SCREEN_EDGE - 4;
+#endif
     int trackY = _grid.y;
     int trackH = _grid.visibleRows * _grid.cellH;
 
@@ -328,6 +364,11 @@ RESTART: // using gotos to avoid stackoverflow after many choices
     options.clear();
     for (auto item : items) {
         String label = item->getName();
+#if defined(BOARD_HIDDEN_MENUS)
+        bool boardHidden = false;
+        for (const char *h : BOARD_HIDDEN_MENUS) boardHidden |= label == h;
+        if (boardHidden) continue;
+#endif
         std::vector<String> l = bruceConfig.disabledMenus;
         bool enabled = find(l.begin(), l.end(), label) == l.end();
         options.push_back(

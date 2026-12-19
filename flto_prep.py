@@ -8,3 +8,4 @@ Import("env")
 flags = env.get("LINKFLAGS", [])
 if "-fno-lto" in flags:
     env.Replace(LINKFLAGS=[f for f in flags if f != "-fno-lto"])
+env.Append(LINKFLAGS=["-flto=auto"])  # eigen T1: parallel LTRANS via GNU make (else serial, ~4 min)

@@ -208,7 +208,7 @@ void BleKeyboard::end(void) {
     i = pServer->getConnectedCount();
     if (i > 0) {
         int j;
-        for (j = 0; j < i; j++) pServer->disconnect(pServer->getPeerInfo(i).getConnHandle());
+        for (j = 0; j < i; j++) pServer->disconnect(pServer->getPeerInfo(j).getConnHandle());
     }
     delete hid;
     hid = nullptr;
